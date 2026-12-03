@@ -8,9 +8,12 @@ import {
   useWindowDimensions,
   Platform,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { ChildSidebar } from '../components/ChildSidebar';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 
 export const ColorCalmScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
   const colors = ['#D8B4FE', '#FBB6CE', '#93C5FD', '#A7F3D0', '#FBBF24', '#FED7AA'];
@@ -60,13 +63,7 @@ export const ColorCalmScreen = ({ navigation }) => {
 
   return (
     <View style={styles.appContainer}>
-      {isDesktop && (
-        <ChildSidebar
-          activeTab="Color Calm"
-          navigation={navigation}
-        />
-      )}
-
+      {/* Full-screen Focus Mode: Sidebar Hidden */}
       <View style={styles.mainArea}>
         {/* Header */}
         <View style={styles.header}>
@@ -80,154 +77,155 @@ export const ColorCalmScreen = ({ navigation }) => {
             }}
             activeOpacity={0.7}
           >
-            <Text style={styles.backButton}>← Back to Dashboard</Text>
+            <Text style={styles.backButton}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
           </TouchableOpacity>
+          <LanguageDropdown variant="compact" />
         </View>
 
-      {/* Content */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={true}
-      >
-        <Text style={styles.title}>Color Calm 🎨</Text>
-        <Text style={styles.subtitle}>
-          Choose colors and create a peaceful artwork at your own pace.
-        </Text>
+        {/* Content */}
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={true}
+        >
+          <Text style={styles.title}>{t('games.colorCalmTitle', 'Color Calm 🎨')}</Text>
+          <Text style={styles.subtitle}>
+            {t('games.colorCalmSub', 'Choose colors and create a peaceful artwork at your own pace.')}
+          </Text>
 
-        {/* Canvas Area */}
-        <View style={styles.canvasContainer}>
-          <View style={styles.canvas}>
-            {/* Simple flower pattern - 9 sections */}
-            {/* Petals */}
-            <TouchableOpacity
-              style={[styles.petal, styles.petalTop, { backgroundColor: colorMap[1] }]}
-              onPress={() => handlePaint(1)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalRight, { backgroundColor: colorMap[2] }]}
-              onPress={() => handlePaint(2)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalBottom, { backgroundColor: colorMap[3] }]}
-              onPress={() => handlePaint(3)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalLeft, { backgroundColor: colorMap[4] }]}
-              onPress={() => handlePaint(4)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalTopRight, { backgroundColor: colorMap[5] }]}
-              onPress={() => handlePaint(5)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalBottomRight, { backgroundColor: colorMap[6] }]}
-              onPress={() => handlePaint(6)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalBottomLeft, { backgroundColor: colorMap[7] }]}
-              onPress={() => handlePaint(7)}
-              activeOpacity={0.9}
-            />
-            <TouchableOpacity
-              style={[styles.petal, styles.petalTopLeft, { backgroundColor: colorMap[8] }]}
-              onPress={() => handlePaint(8)}
-              activeOpacity={0.9}
-            />
-
-            {/* Center */}
-            <TouchableOpacity
-              style={[styles.center, { backgroundColor: colorMap[9] }]}
-              onPress={() => handlePaint(9)}
-              activeOpacity={0.9}
-            />
-          </View>
-        </View>
-
-        {/* Color Palette */}
-        <View style={styles.paletteContainer}>
-          <Text style={styles.paletteTitle}>Choose a color:</Text>
-          <View style={styles.palette}>
-            {colors.map((color, index) => (
+          {/* Canvas Area */}
+          <View style={styles.canvasContainer}>
+            <View style={styles.canvas}>
+              {/* Simple flower pattern - 9 sections */}
+              {/* Petals */}
               <TouchableOpacity
-                key={index}
-                style={[
-                  styles.colorButton,
-                  { backgroundColor: color },
-                  selectedColor === color && styles.colorButtonSelected,
-                ]}
-                onPress={() => setSelectedColor(color)}
-                activeOpacity={0.8}
-              >
-                {selectedColor === color && (
-                  <Text style={styles.colorCheckmark}>✓</Text>
-                )}
-              </TouchableOpacity>
-            ))}
+                style={[styles.petal, styles.petalTop, { backgroundColor: colorMap[1] }]}
+                onPress={() => handlePaint(1)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalRight, { backgroundColor: colorMap[2] }]}
+                onPress={() => handlePaint(2)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalBottom, { backgroundColor: colorMap[3] }]}
+                onPress={() => handlePaint(3)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalLeft, { backgroundColor: colorMap[4] }]}
+                onPress={() => handlePaint(4)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalTopRight, { backgroundColor: colorMap[5] }]}
+                onPress={() => handlePaint(5)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalBottomRight, { backgroundColor: colorMap[6] }]}
+                onPress={() => handlePaint(6)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalBottomLeft, { backgroundColor: colorMap[7] }]}
+                onPress={() => handlePaint(7)}
+                activeOpacity={0.9}
+              />
+              <TouchableOpacity
+                style={[styles.petal, styles.petalTopLeft, { backgroundColor: colorMap[8] }]}
+                onPress={() => handlePaint(8)}
+                activeOpacity={0.9}
+              />
+
+              {/* Center */}
+              <TouchableOpacity
+                style={[styles.center, { backgroundColor: colorMap[9] }]}
+                onPress={() => handlePaint(9)}
+                activeOpacity={0.9}
+              />
+            </View>
           </View>
-        </View>
 
-        {/* Controls */}
-        <View style={styles.controls}>
-          <TouchableOpacity
-            style={styles.controlButton}
-            onPress={handleSave}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.controlButtonText}>Save 💾</Text>
-          </TouchableOpacity>
+          {/* Color Palette */}
+          <View style={styles.paletteContainer}>
+            <Text style={styles.paletteTitle}>{t('games.chooseColor', 'Choose a color:')}</Text>
+            <View style={styles.palette}>
+              {colors.map((color, index) => (
+                <TouchableOpacity
+                  key={index}
+                  style={[
+                    styles.colorButton,
+                    { backgroundColor: color },
+                    selectedColor === color && styles.colorButtonSelected,
+                  ]}
+                  onPress={() => setSelectedColor(color)}
+                  activeOpacity={0.8}
+                >
+                  {selectedColor === color && (
+                    <Text style={styles.colorCheckmark}>✓</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
 
-          <TouchableOpacity
-            style={styles.controlButton}
-            onPress={handleClear}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.controlButtonText}>Clear 🗑️</Text>
-          </TouchableOpacity>
+          {/* Controls */}
+          <View style={styles.controls}>
+            <TouchableOpacity
+              style={styles.controlButton}
+              onPress={handleSave}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.controlButtonText}>{t('common.save', 'Save 💾')}</Text>
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.controlButton}
-            onPress={handleReset}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.controlButtonText}>Reset 🔄</Text>
-          </TouchableOpacity>
-        </View>
+            <TouchableOpacity
+              style={styles.controlButton}
+              onPress={handleClear}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.controlButtonText}>{t('games.clear', 'Clear 🗑️')}</Text>
+            </TouchableOpacity>
 
-        {/* Completion Message */}
-        {isComplete && (
-          <View style={styles.completionMessage}>
-            <Text style={styles.completionEmoji}>🎨</Text>
-            <Text style={styles.completionTitle}>Lovely!</Text>
-            <Text style={styles.completionText}>
-              You created something peaceful. Great job!
+            <TouchableOpacity
+              style={styles.controlButton}
+              onPress={handleReset}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.controlButtonText}>{t('games.reset', 'Reset 🔄')}</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Completion Message */}
+          {isComplete && (
+            <View style={styles.completionMessage}>
+              <Text style={styles.completionEmoji}>🎨</Text>
+              <Text style={styles.completionTitle}>{t('games.lovely', 'Lovely!')}</Text>
+              <Text style={styles.completionText}>
+                {t('games.colorCalmDone', 'You created something peaceful. Great job!')}
+              </Text>
+            </View>
+          )}
+
+          {/* Instructions */}
+          <View style={styles.instructionsBox}>
+            <Text style={styles.instructionsTitle}>{t('games.howToUse', 'How to use:')}</Text>
+            <Text style={styles.instructionItem}>
+              {t('games.colorInst1', '1. Choose a color from the palette below')}
+            </Text>
+            <Text style={styles.instructionItem}>
+              {t('games.colorInst2', '2. Tap on the sections to color them')}
+            </Text>
+            <Text style={styles.instructionItem}>
+              {t('games.colorInst3', '3. Mix and match colors to create your design')}
+            </Text>
+            <Text style={styles.instructionItem}>
+              {t('games.colorInst4', "4. Save when you're happy with it!")}
             </Text>
           </View>
-        )}
-
-        {/* Instructions */}
-        <View style={styles.instructionsBox}>
-          <Text style={styles.instructionsTitle}>How to use:</Text>
-          <Text style={styles.instructionItem}>
-            1. Choose a color from the palette below
-          </Text>
-          <Text style={styles.instructionItem}>
-            2. Tap on the sections to color them
-          </Text>
-          <Text style={styles.instructionItem}>
-            3. Mix and match colors to create your design
-          </Text>
-          <Text style={styles.instructionItem}>
-            4. Save when you're happy with it!
-          </Text>
-        </View>
-      </ScrollView>
+        </ScrollView>
       </View>
     </View>
   );

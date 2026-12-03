@@ -9,10 +9,40 @@ import {
   ActivityIndicator,
   Platform
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
+import { useTranslation } from 'react-i18next';
+
+const getNotificationAuthToken = async (userRole = '') => {
+  const cleanRole = String(userRole || '').toLowerCase().trim();
+  const readKey = async (k) => {
+    try {
+      let v = await AsyncStorage.getItem(k);
+      if (!v && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        v = window.localStorage.getItem(k);
+      }
+      return v || null;
+    } catch (e) {
+      return null;
+    }
+  };
+  if (cleanRole) {
+    const roleTok = await readKey(`@alphacare_auth_token_${cleanRole}`);
+    if (roleTok) return roleTok;
+  }
+  const activeTok = await readKey('@alphacare_auth_token');
+  if (activeTok) return activeTok;
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    return session?.access_token || null;
+  } catch (e) {
+    return null;
+  }
+};
 
 export const NotificationCenterModal = ({ visible, onClose, navigation, userRole = 'child' }) => {
+  const { t } = useTranslation();
   const [notifications, setNotifications] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState('all'); // 'all' | 'unread'
@@ -26,13 +56,16 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
   const fetchNotifications = async () => {
     setIsLoading(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      const token = await getNotificationAuthToken(userRole);
+      if (!token) {
+        setNotifications([]);
+        return;
+      }
       const apiHost = getApiHost();
 
       const res = await fetch(`${apiHost}/api/notifications`, {
         headers: {
-          'Authorization': `Bearer ${token || ''}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -51,14 +84,14 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
   const handleMarkAsRead = async (id) => {
     try {
       setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      const token = await getNotificationAuthToken(userRole);
+      if (!token) return;
       const apiHost = getApiHost();
 
-      await fetch(`${apiHost}/api/notifications/${id}/read`, {
-        method: 'PUT',
+      await fetch(`${apiHost}/api/notifications/${encodeURIComponent(id)}/read`, {
+        method: 'PATCH',
         headers: {
-          'Authorization': `Bearer ${token || ''}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -67,17 +100,18 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
     }
   };
 
-  const handleDeleteNotification = async (id) => {
+  const handleMarkAllRead = async () => {
     try {
-      setNotifications(prev => prev.filter(n => n.id !== id));
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      const readAt = new Date().toISOString();
+      setNotifications(prev => prev.map(n => ({ ...n, is_read: true, read_at: n.read_at || readAt })));
+      const token = await getNotificationAuthToken(userRole);
+      if (!token) return;
       const apiHost = getApiHost();
 
       await fetch(`${apiHost}/api/notifications/read-all`, {
         method: 'PATCH',
         headers: {
-          'Authorization': `Bearer ${token || ''}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -119,8 +153,8 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
     }
   };
 
-  const filteredNotifs = filter === 'unread' 
-    ? notifications.filter(n => !n.is_read) 
+  const filteredNotifs = filter === 'unread'
+    ? notifications.filter(n => !n.is_read)
     : notifications;
 
   return (
@@ -132,8 +166,8 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Text style={{ fontSize: 22 }}>🔔</Text>
               <View>
-                <Text style={styles.title}>Notification Center</Text>
-                <Text style={styles.subtitle}>Important updates & alerts</Text>
+                <Text style={styles.title}>{t('notificationsModal.title', 'Notification Center')}</Text>
+                <Text style={styles.subtitle}>{t('notificationsModal.subtitle', 'Important updates & alerts')}</Text>
               </View>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -149,7 +183,7 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
                 onPress={() => setFilter('all')}
               >
                 <Text style={[styles.filterText, filter === 'all' && styles.filterTextActive]}>
-                  All ({notifications.length})
+                  {t('notificationsModal.all', 'All')} ({notifications.length})
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -157,14 +191,14 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
                 onPress={() => setFilter('unread')}
               >
                 <Text style={[styles.filterText, filter === 'unread' && styles.filterTextActive]}>
-                  Unread ({notifications.filter(n => !n.is_read).length})
+                  {t('notificationsModal.unread', 'Unread')} ({notifications.filter(n => !n.is_read).length})
                 </Text>
               </TouchableOpacity>
             </View>
 
             {notifications.some(n => !n.is_read) && (
               <TouchableOpacity onPress={handleMarkAllRead}>
-                <Text style={styles.markAllText}>Mark all as read</Text>
+                <Text style={styles.markAllText}>{t('notificationsModal.markAllRead', 'Mark all as read')}</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -173,13 +207,13 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
           {isLoading ? (
             <View style={styles.loadingBox}>
               <ActivityIndicator size="small" color="#7C3AED" />
-              <Text style={styles.loadingText}>Fetching updates...</Text>
+              <Text style={styles.loadingText}>{t('common.loading', 'Fetching updates...')}</Text>
             </View>
           ) : filteredNotifs.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={{ fontSize: 36, marginBottom: 8 }}>✨</Text>
-              <Text style={styles.emptyTitle}>You're all caught up!</Text>
-              <Text style={styles.emptySubtitle}>No new notifications or alerts at this moment.</Text>
+              <Text style={styles.emptyTitle}>{t('notificationsModal.empty', 'No notifications yet')}</Text>
+              <Text style={styles.emptySubtitle}>{t('notificationsModal.emptySub', "We'll notify you when you have updates or counselor alerts.")}</Text>
             </View>
           ) : (
             <ScrollView contentContainerStyle={{ paddingVertical: 10 }}>
@@ -206,7 +240,7 @@ export const NotificationCenterModal = ({ visible, onClose, navigation, userRole
                         {new Date(n.created_at).toLocaleDateString()} at {new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </Text>
                       {n.related_route ? (
-                        <Text style={styles.viewActionText}>View Details ➔</Text>
+                        <Text style={styles.viewActionText}>{t('common.viewDetails', 'View Details ➔')}</Text>
                       ) : null}
                     </View>
                   </View>

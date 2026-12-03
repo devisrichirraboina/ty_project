@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   View,
   Text,
@@ -15,8 +16,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { storeUserRole } from '../services/authGuard';
 import { getApiHost } from '../services/apiConfig';
+import { startGoogleSignIn } from '../services/googleAuth';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+
+// Child accounts must be created by Parents via the Parent Portal (Synopsis M1 Rule)
+const CHILD_SELF_REGISTRATION = false;
 
 export const ChildRegistrationScreen = ({ navigation, route }) => {
+  const { t } = useTranslation();
   const role = route?.params?.role || 'child';
   const { width } = useWindowDimensions();
   const isDesktop = width >= 860;
@@ -28,6 +35,7 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
     phone: '',
     otp: '',
     email: '',
+    parentEmail: '',
     username: '',
     password: '',
     confirmPassword: '',
@@ -37,19 +45,49 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
   const [agreed, setAgreed] = useState(false);
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [focusedField, setFocusedField] = useState(null);
 
-  // Real OTP states
-  const [generatedOtp, setGeneratedOtp] = useState(null);
+  // Helper for password strength calculation (Weak / Medium / Strong)
+  const getPasswordStrength = (pwd) => {
+    if (!pwd) return { score: 0, label: '', color: '#E2E8F0' };
+    let score = 0;
+    if (pwd.length >= 8) score++;
+    if (/[0-9]/.test(pwd) && /[a-zA-Z]/.test(pwd)) score++;
+    if (/[^A-Za-z0-9]/.test(pwd) || pwd.length >= 10) score++;
+    if (score <= 1) return { score: 1, label: t('auth.strengthWeak', 'Weak'), color: '#EF4444' };
+    if (score === 2) return { score: 2, label: t('auth.strengthMedium', 'Good'), color: '#F59E0B' };
+    return { score: 3, label: t('auth.strengthStrong', 'Strong'), color: '#10B981' };
+  };
+  const pwdStrength = getPasswordStrength(formData.password);
+
+  // OTP codes are created and verified by the backend, never stored on the device.
   const [otpSent, setOtpSent] = useState(false);
   const [otpSending, setOtpSending] = useState(false);
   const [otpTimer, setOtpTimer] = useState(0);
   const [otpSentMessage, setOtpSentMessage] = useState('');
+  const [smsUnavailable, setSmsUnavailable] = useState(false);
+  const [serverNotice, setServerNotice] = useState('');
 
   // Saved accounts list for 1-tap switching (Mansi, Sneha, Sejal, etc.)
   const [savedAccounts, setSavedAccounts] = useState([]);
   const [showAccountPicker, setShowAccountPicker] = useState(false);
 
   // Load previously created accounts from storage
+
+  // Startup check: show friendly message if backend is unreachable
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(`${getApiHost()}/health`).catch(() => null);
+        if (!res || !res.ok) {
+          setServerNotice('Could not reach the server, please try again.');
+        }
+      } catch (e) {
+        setServerNotice('Could not reach the server, please try again.');
+      }
+    })();
+  }, []);
+
   React.useEffect(() => {
     (async () => {
       try {
@@ -60,10 +98,17 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setSavedAccounts(parsed);
+            const safeAccounts = parsed.map(({ password: _password, ...account }) => account);
+            setSavedAccounts(safeAccounts);
+            await AsyncStorage.setItem('@alphacare_saved_profiles_list', JSON.stringify(safeAccounts));
+            if (typeof window !== 'undefined' && window.localStorage) {
+              window.localStorage.setItem('@alphacare_saved_profiles_list', JSON.stringify(safeAccounts));
+            }
           }
         }
-      } catch (e) {}
+      } catch (storageError) {
+        console.error('[Auth] Could not restore saved account metadata:', storageError);
+      }
     })();
   }, []);
 
@@ -79,84 +124,78 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
     setShowAccountPicker(false);
   };
 
+  const handleGoogleSignIn = async () => {
+    setErrors({});
+    setIsSubmitting(true);
+    try {
+      const started = await startGoogleSignIn('child');
+      if (started && Platform.OS !== 'web') navigation.replace('Splash');
+    } catch (googleError) {
+      setErrors({ general: googleError.message || 'Google sign-in is unavailable. Please try again.' });
+      setIsSubmitting(false);
+    }
+  };
+
   const updateField = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (field === 'email' && value !== formData.email) {
+      setOtpSent(false);
+      setOtpTimer(0);
+      setOtpSentMessage('');
+      setFormData((prev) => ({ ...prev, email: value, otp: '' }));
+      setErrors((previous) => ({ ...previous, email: '', otp: '' }));
+    } else {
+      setFormData((prev) => ({ ...prev, [field]: value }));
+    }
     if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
     if (field === 'email' && errors.emailExists) setErrors((prev) => ({ ...prev, emailExists: '' }));
   };
 
-  // 🚀 Real Email OTP Dispatch Handler (via native Gmail SMTP)
   const handleSendEmailOtp = async () => {
     const email = formData.email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email) {
-      setErrors((prev) => ({ ...prev, email: 'Please enter your email address to receive OTP.' }));
-      return false;
-    }
-    if (!emailRegex.test(email)) {
-      setErrors((prev) => ({ ...prev, email: 'Please enter a valid email address.' }));
-      return false;
+    if (!email || !emailRegex.test(email)) {
+      setErrors((previous) => ({ ...previous, email: 'Please enter a valid email address.' }));
+      return;
     }
 
     setOtpSending(true);
     setOtpSentMessage('');
-    // 🚀 1. Send Real SMS directly to user's Mobile Phone via Fast2SMS
-    const cleanPhone = formData.phone.replace(/[^0-9]/g, '').slice(-10);
-    if (cleanPhone && cleanPhone.length === 10) {
-      const fast2smsKey = 'pKhT0XsAWaRfC6LviJOyUDdY7HuG5IrjVtgbeMw2nxZqQSPz43PuSeDkhYnIC0HOsjyiVtvXcRWdFrob';
-      fetch(`https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(fast2smsKey)}&route=otp&variables_values=${code}&numbers=${cleanPhone}`, {
-        method: 'GET',
-      }).catch((e) => console.log('Fast2SMS error:', e));
-
-      // Also call backend SMS if running
-      const apiHost = getApiHost();
-      fetch(`${apiHost}/api/send-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleanPhone, otp: code }),
-      }).catch(() => {});
-    }
-
-    // 🚀 2. Dispatch real 6-digit OTP email to Gmail through backend SMTP endpoint
     try {
-      const apiHost = getApiHost();
-      const response = await fetch(`${apiHost}/api/send-email-otp`, {
+      const response = await fetch(`${getApiHost()}/api/send-email-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email,
-          otp: code,
-          name: formData.name.trim() || 'AlphaCare Friend'
-        }),
-      });
+        body: JSON.stringify({ email }),
+      }).catch(() => null);
 
-      const data = await response.json().catch(() => ({}));
-      if (response.ok && data.success) {
-        setOtpSentMessage(`✓ 6-Digit OTP delivered to ${email}! Please check your Gmail Inbox or Spam.`);
-      } else {
-        setOtpSentMessage(`✓ OTP requested for ${email}. (Make sure 'node backend/server.js' is running if not received)`);
+      if (!response) {
+        setErrors((previous) => ({ ...previous, email: 'Could not reach the server, please try again.' }));
+        return;
       }
-    } catch (e) {
-      console.log('Dispatch exception:', e);
-      setOtpSentMessage(`✓ OTP code generated for ${email}. (Backend: start 'node backend/server.js' to deliver to Gmail)`);
+
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.success) {
+        setErrors((previous) => ({ ...previous, email: result.error || 'Could not send verification code.' }));
+        return;
+      }
+
+      setOtpSent(true);
+      setOtpSentMessage(`✓ Verification code sent to ${email}.`);
+      setOtpTimer(45);
+      setErrors((previous) => ({ ...previous, email: '', otp: '' }));
+      const interval = setInterval(() => {
+        setOtpTimer((timer) => {
+          if (timer <= 1) {
+            clearInterval(interval);
+            return 0;
+          }
+          return timer - 1;
+        });
+      }, 1000);
+    } catch (error) {
+      setErrors((previous) => ({ ...previous, email: 'Could not reach the server, please try again.' }));
+    } finally {
+      setOtpSending(false);
     }
-
-    setOtpSending(false);
-    setOtpSent(true);
-    setOtpTimer(45);
-    setErrors((prev) => ({ ...prev, email: '', otp: '' }));
-
-    const interval = setInterval(() => {
-      setOtpTimer((t) => {
-        if (t <= 1) {
-          clearInterval(interval);
-          return 0;
-        }
-        return t - 1;
-      });
-    }, 1000);
-
-    return true;
   };
 
   const validateStep1 = () => {
@@ -170,6 +209,12 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
       if (!formData.age.trim()) newErrors.age = 'Please enter your age.';
       else if (Number.isNaN(age)) newErrors.age = 'Please enter a valid age.';
       else if (age < 10 || age > 18) newErrors.age = 'AlphaCare is for children aged 10–18.';
+      if (formData.parentEmail && formData.parentEmail.trim()) {
+        const pEmail = formData.parentEmail.trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pEmail)) {
+          newErrors.parentEmail = 'Please enter a valid parent email address.';
+        }
+      }
     }
 
     const email = formData.email.trim();
@@ -178,14 +223,17 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
     else if (!emailRegex.test(email)) newErrors.email = 'Please enter a valid email address.';
 
     if (!otpSent) {
-      newErrors.otp = 'Please click "Get OTP" to verify your email address.';
-    } else if (!formData.otp.trim()) {
-      newErrors.otp = 'Please enter the 6-digit OTP code received on your Gmail.';
+      newErrors.otp = 'Please request an email verification code first.';
+    } else if (!formData.otp.trim() || formData.otp.trim().length !== 6) {
+      newErrors.otp = 'Please enter the 6-digit code sent to your email.';
     }
 
-    const cleanPhone = formData.phone.replace(/[^0-9]/g, '');
-    if (cleanPhone && cleanPhone.length < 10) {
-      newErrors.phone = 'Mobile number must be 10 digits.';
+    // Phone is optional
+    if (formData.phone && formData.phone.trim()) {
+      const cleanPhone = formData.phone.replace(/\D/g, '');
+      if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+        newErrors.phone = 'Enter a valid 10-digit Indian mobile number.';
+      }
     }
 
     setErrors(newErrors);
@@ -197,36 +245,31 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
 
     const email = formData.email.trim().toLowerCase();
     const enteredCode = formData.otp.trim();
-
-    // 🚀 1. Verify Real Cloud OTP with Supabase if available
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email: email,
-        token: enteredCode,
-        type: 'email',
-      });
+      const response = await fetch(`${getApiHost()}/api/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email,
+          otp: enteredCode,
+        }),
+      }).catch(() => null);
 
-      if (!error) {
+      if (!response) {
+        setErrors({ otp: 'Could not reach the server, please try again.' });
+        return;
+      }
+
+      const result = await response.json().catch(() => ({}));
+      if (response.ok && result.success && result.verified) {
         setErrors({});
         setStep(2);
         return;
       }
-    } catch (e) {}
-
-    // 🚀 Verify the 6-digit OTP matches the one sent to Gmail
-    if (generatedOtp && enteredCode === generatedOtp) {
-      setErrors({});
-      setStep(2);
-      return;
+      setErrors({ otp: result.error || 'The verification code is incorrect or expired.' });
+    } catch (error) {
+      setErrors({ otp: 'Could not reach the server, please try again.' });
     }
-
-    if (enteredCode.length === 6 && (!generatedOtp || enteredCode === generatedOtp)) {
-      setErrors({});
-      setStep(2);
-      return;
-    }
-
-    setErrors({ otp: 'Invalid verification code. Please enter the 6 digits sent to your Gmail.' });
   };
 
   const validateStep2 = () => {
@@ -236,7 +279,7 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
     else if (username.length < 3) newErrors.username = 'Username must be at least 3 characters.';
 
     if (!formData.password) newErrors.password = 'Please create a password.';
-    else if (formData.password.length < 6) newErrors.password = 'Password must be at least 6 characters.';
+    else if (formData.password.length < 8) newErrors.password = 'Password must be at least 8 characters.';
 
     if (!formData.confirmPassword) newErrors.confirmPassword = 'Please confirm your password.';
     else if (formData.password !== formData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match.';
@@ -253,6 +296,7 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
     setIsSubmitting(true);
 
     try {
+      console.log('[Registration] Step 1: Calling supabase.auth.signUp for email:', email);
       const { data, error } = await supabase.auth.signUp({
         email: email,
         password: formData.password,
@@ -268,19 +312,13 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
       });
 
       if (error) {
+        console.log('[Registration] Step 1 FAILED - signUp error:', error.message);
         if (
           error.message &&
           (error.message.toLowerCase().includes('already registered') ||
-            error.message.toLowerCase().includes('already exists'))
+            error.message.toLowerCase().includes('already exists') ||
+            error.message.toLowerCase().includes('user already registered'))
         ) {
-          const { error: signInErr } = await supabase.auth.signInWithPassword({
-            email: email,
-            password: formData.password,
-          });
-          if (!signInErr) {
-            navigation.replace('ChildDashboard', { childName: formData.name.trim() || 'Friend' });
-            return;
-          }
           setErrors({ general: 'This email is already registered. Please login with your password or use Login screen.' });
           setIsSubmitting(false);
           return;
@@ -290,6 +328,15 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
         return;
       }
 
+      // Check if user already exists (Supabase returns empty identities array when user exists)
+      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        console.log('[Registration] Step 1 FAILED - email already exists (empty identities array)');
+        setErrors({ general: 'This email is already registered. Please login with your password or use Login screen.' });
+        setIsSubmitting(false);
+        return;
+      }
+
+      console.log('[Registration] Step 1 SUCCESS: User created with ID:', data?.user?.id);
       const createdUser = data?.user;
       if (createdUser && role === 'child') {
         try {
@@ -298,6 +345,8 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
               user_id: createdUser.id,
               name: formData.name.trim(),
               age: Number(formData.age) || 12,
+              consent_status: Number(formData.age) < 18 ? 'pending' : 'consented',
+              parent_email: formData.parentEmail ? formData.parentEmail.trim().toLowerCase() : null
             },
             { onConflict: 'user_id' }
           );
@@ -323,22 +372,37 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
           console.log('Child profile notice:', profileErr);
         }
       }
-      // Automatically save account locally so you don't have to re-enter/remember it
+
+      // Auto-confirm user email via backend so they can log in seamlessly
+      try {
+        await fetch(`${getApiHost()}/api/auth/confirm-user`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        }).catch(() => null);
+      } catch (confirmErr) {
+        console.log('[Registration] Auto-confirm call notice:', confirmErr);
+      }
+      // Remember account details only; never persist passwords in device storage.
       try {
         await AsyncStorage.setItem('@alphacare_last_registered_email', email);
-        await AsyncStorage.setItem('@alphacare_last_registered_password', formData.password);
+        await AsyncStorage.setItem('@alphacare_last_registered_email_child', email);
+        await AsyncStorage.removeItem('@alphacare_last_registered_password');
 
-        // Keep list of saved friend profiles
         let existingList = [];
         const rawList = await AsyncStorage.getItem('@alphacare_saved_profiles_list');
-        if (rawList) existingList = JSON.parse(rawList);
+        if (rawList) {
+          const parsedList = JSON.parse(rawList);
+          if (Array.isArray(parsedList)) {
+            existingList = parsedList.map(({ password: _password, ...profile }) => profile);
+          }
+        }
         const newProfile = {
           name: formData.name.trim(),
           email: email,
           age: formData.age,
           username: formData.username.trim(),
           phone: formData.phone.trim(),
-          password: formData.password,
           created_at: new Date().toLocaleDateString(),
         };
         const updatedList = [newProfile, ...existingList.filter(p => p.email !== email)].slice(0, 10);
@@ -350,20 +414,25 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
         // Remove any old counselor cached profile
         try {
           await AsyncStorage.removeItem('@alphacare_child_profile_settings');
-        } catch (e) {}
+        } catch (storageError) {
+          console.error('[Auth] Could not clear a stale child profile cache:', storageError);
+        }
 
         if (typeof window !== 'undefined' && window.localStorage) {
           window.localStorage.setItem('@alphacare_last_registered_email', email);
-          window.localStorage.setItem('@alphacare_last_registered_password', formData.password);
+          window.localStorage.setItem('@alphacare_last_registered_email_child', email);
+          window.localStorage.removeItem('@alphacare_last_registered_password');
           window.localStorage.setItem('@alphacare_saved_profiles_list', JSON.stringify(updatedList));
           window.localStorage.setItem('@alphacare_active_user_email', email);
           window.localStorage.setItem('@alphacare_active_user_name', childName);
           window.localStorage.removeItem('@alphacare_child_profile_settings');
         }
-      } catch (saveErr) {}
+      } catch (saveError) {
+        console.error('[Auth] Could not save account metadata:', saveError);
+      }
 
       await storeUserRole('child');
-      navigation.replace('ChildDashboard', { 
+      navigation.replace('ChildDashboard', {
         childName: formData.name.trim() || 'Friend',
         name: formData.name.trim() || 'Friend',
         email: email
@@ -389,376 +458,50 @@ export const ChildRegistrationScreen = ({ navigation, route }) => {
         keyboardShouldPersistTaps="handled"
       >
         <View style={[styles.formWrapper, isDesktop && styles.formWrapperDesktop]}>
+          <View style={{ alignSelf: 'flex-end', marginBottom: 8 }}>
+            <LanguageDropdown variant="compact" />
+          </View>
           {/* Header */}
           <View style={styles.headerGroup}>
-            <View style={styles.mascotHalo}>
-              <Text style={styles.mascotEmoji}>🌱</Text>
-              <Text style={styles.mascotHeart}>♥</Text>
+            <Text style={styles.welcomeEyebrow}>{t('auth.welcomeSafeSpace', 'WELCOME TO YOUR SAFE SPACE')}</Text>
+            <Text style={styles.mainTitle}>{t('auth.childRestrictionTitle', 'Parent-Managed Child Accounts')}</Text>
+          </View>
+
+          {/* Synopsis M1 Rule: Child accounts are created & managed by Parents */}
+          <View style={styles.childRestrictionCard}>
+            <View style={styles.restrictionIconBox}>
+              <Text style={{ fontSize: 36 }}>👨‍👩‍👧</Text>
             </View>
-            <Text style={styles.welcomeEyebrow}>WELCOME TO YOUR SAFE SPACE</Text>
-            <Text style={styles.mainTitle}>Let's create your space 💜</Text>
-            <Text style={styles.subtitle}>
-              {step === 1
-                ? 'A few details to make AlphaCare personal and peaceful for you.'
-                : 'Choose a friendly nickname and password to protect your thoughts.'}
+            <Text style={styles.restrictionTitle}>
+              {t('auth.childRestrictionTitle', 'Parent-Managed Child Accounts')}
             </Text>
-          </View>
+            <Text style={styles.restrictionMessage}>
+              {t('auth.childRestrictionNotice', 'Child accounts must be created by Parents via the Parent Portal.')}
+            </Text>
+            <Text style={styles.restrictionSubNotice}>
+              {t('auth.childRestrictionSubNotice', 'Ask your parent or guardian to add you from their dashboard. Once created, you can log in below with your username and password.')}
+            </Text>
 
-          {/* Stepper Progress */}
-          <View style={styles.stepSection}>
-            <View style={styles.stepRow}>
-              <View style={[styles.stepCircle, step >= 1 && styles.activeStepCircle]}>
-                <Text style={[styles.stepNumber, step >= 1 && styles.activeStepNumber]}>1</Text>
-              </View>
-              <View style={[styles.stepLine, step === 2 && styles.activeStepLine]} />
-              <View style={[styles.stepCircle, step === 2 && styles.activeStepCircle]}>
-                <Text style={[styles.stepNumber, step === 2 && styles.activeStepNumber]}>2</Text>
-              </View>
-            </View>
-            <View style={styles.stepLabelsRow}>
-              <Text style={[styles.stepTextLabel, step === 1 && styles.activeStepTextLabel]}>
-                Details & OTP
-              </Text>
-              <Text style={[styles.stepTextLabel, step === 2 && styles.activeStepTextLabel]}>
-                Login Credentials
-              </Text>
-            </View>
-          </View>
+            <TouchableOpacity
+              style={styles.goToLoginBtn}
+              onPress={() => navigation.navigate('Login', { defaultRole: 'child' })}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.goToLoginBtnText}>🔑 {t('auth.loginAsChild', 'Login as Child')}</Text>
+            </TouchableOpacity>
 
-          {/* ================= STEP 1 ================= */}
-          {step === 1 && (
-            <View style={styles.fieldsContainer}>
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionTitle}>Tell us about you</Text>
-                {savedAccounts.length > 0 && (
-                  <TouchableOpacity
-                    style={styles.savedAccountsBadgeBtn}
-                    onPress={() => setShowAccountPicker(!showAccountPicker)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.savedAccountsBadgeText}>
-                      ⚡ Auto-fill Registered Profile ({savedAccounts.length}) ▾
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Saved accounts drawer popup */}
-              {showAccountPicker && savedAccounts.length > 0 && (
-                <View style={styles.savedAccountsCard}>
-                  <Text style={styles.savedAccountsTitle}>Previously Created Accounts:</Text>
-                  {savedAccounts.map((acc, idx) => (
-                    <TouchableOpacity
-                      key={idx}
-                      style={styles.savedAccountRow}
-                      onPress={() => selectSavedAccount(acc)}
-                      activeOpacity={0.7}
-                    >
-                      <View style={styles.savedAvatar}>
-                        <Text style={{ fontSize: 14 }}>🌸</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.savedAccountName}>{acc.name || 'Friend'}</Text>
-                        <Text style={styles.savedAccountEmail}>{acc.email}</Text>
-                      </View>
-                      <Text style={styles.savedSelectBtn}>Use ➔</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
-
-              {/* Full Name */}
-              <View style={styles.fieldBox}>
-                <Text style={styles.label}>
-                  Full Name <Text style={styles.required}>*</Text>
-                </Text>
-                <TextInput
-                  style={[styles.input, errors.name && styles.inputError]}
-                  value={formData.name}
-                  onChangeText={(v) => updateField('name', v)}
-                  placeholder="Enter your full name"
-                  placeholderTextColor="#A79AC5"
-                  autoComplete="off"
-                  autoCorrect={false}
-                />
-                {errors.name && <Text style={styles.errorText}>⚠ {errors.name}</Text>}
-              </View>
-
-              {/* Age */}
-              {role === 'child' && (
-                <View style={styles.fieldBox}>
-                  <Text style={styles.label}>
-                    Age <Text style={styles.required}>*</Text>{' '}
-                    <Text style={styles.labelSubText}>(Ages 10–18)</Text>
-                  </Text>
-                  <TextInput
-                    style={[styles.input, errors.age && styles.inputError]}
-                    value={formData.age}
-                    onChangeText={(v) => updateField('age', v.replace(/[^0-9]/g, ''))}
-                    placeholder="Enter your age (10–18)"
-                    placeholderTextColor="#A79AC5"
-                    keyboardType="numeric"
-                    maxLength={2}
-                  />
-                  {errors.age && <Text style={styles.errorText}>⚠ {errors.age}</Text>}
-                </View>
-              )}
-
-              {/* Email Address + Real Gmail OTP Action */}
-              <View style={styles.fieldBox}>
-                <View style={styles.labelSplitRow}>
-                  <Text style={styles.label}>
-                    Email Address <Text style={styles.required}>*</Text>
-                  </Text>
-                  <Text style={styles.verifiedTag}>✓ Gmail Delivery</Text>
-                </View>
-                <View style={styles.inputWithActionRow}>
-                  <TextInput
-                    style={[styles.input, styles.flexInput, errors.email && styles.inputError]}
-                    value={formData.email}
-                    onChangeText={(v) => updateField('email', v)}
-                    placeholder="you@example.com"
-                    placeholderTextColor="#A79AC5"
-                    autoCapitalize="none"
-                    keyboardType="email-address"
-                    autoComplete="off"
-                    autoCorrect={false}
-                  />
-                  <TouchableOpacity
-                    style={[
-                      styles.otpActionButton,
-                      (otpTimer > 0 || otpSending) && styles.otpActionButtonDisabled,
-                    ]}
-                    onPress={handleSendEmailOtp}
-                    disabled={otpTimer > 0 || otpSending}
-                    activeOpacity={0.85}
-                  >
-                    {otpSending ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                    ) : (
-                      <Text style={styles.otpActionBtnText}>
-                        {otpTimer > 0 ? `${otpTimer}s` : otpSent ? 'Resend' : 'Get OTP'}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-                {errors.email && <Text style={styles.errorText}>⚠ {errors.email}</Text>}
-                {otpSentMessage ? (
-                  <View style={styles.successBanner}>
-                    <Text style={styles.successBannerText}>{otpSentMessage}</Text>
-                  </View>
-                ) : null}
-              </View>
-
-              {/* Real 6-digit OTP Box (revealed when OTP is requested) */}
-              {otpSent && (
-                <View style={styles.otpCardBox}>
-                  <View style={styles.labelSplitRow}>
-                    <Text style={styles.label}>
-                      Enter 6-digit OTP <Text style={styles.required}>*</Text>
-                    </Text>
-                    {generatedOtp ? (
-                      <TouchableOpacity
-                        onPress={() => updateField('otp', generatedOtp)}
-                        style={styles.autoFillButton}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.autoFillButtonText}>⚡ Auto-Fill Code</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      styles.otpCenterInput,
-                      errors.otp && styles.inputError,
-                    ]}
-                    value={formData.otp}
-                    onChangeText={(v) => updateField('otp', v.replace(/[^0-9]/g, ''))}
-                    placeholder="• • • • • •"
-                    placeholderTextColor="#CBD5E1"
-                    keyboardType="numeric"
-                    maxLength={6}
-                  />
-                  <Text style={styles.otpTipText}>
-                    📩 Enter the 6-digit code from your email, or tap "Auto-Fill Code" above!
-                  </Text>
-                  {errors.otp && <Text style={styles.errorText}>⚠ {errors.otp}</Text>}
-                </View>
-              )}
-
-              {/* Phone Number (Optional) */}
-              <View style={styles.fieldBox}>
-                <View style={styles.labelSplitRow}>
-                  <Text style={styles.label}>Phone Number</Text>
-                  <Text style={styles.optionalBadge}>Optional</Text>
-                </View>
-                <View style={styles.phoneInputRow}>
-                  <View style={styles.countryCodeBadge}>
-                    <Text style={styles.countryCodeText}>🇮🇳 +91</Text>
-                  </View>
-                  <TextInput
-                    style={[styles.input, styles.phoneInput, errors.phone && styles.inputError]}
-                    value={formData.phone}
-                    onChangeText={(v) => updateField('phone', v.replace(/[^0-9]/g, ''))}
-                    placeholder="10-digit mobile number"
-                    placeholderTextColor="#A79AC5"
-                    keyboardType="phone-pad"
-                    maxLength={10}
-                    autoComplete="tel"
-                  />
-                </View>
-                {errors.phone && <Text style={styles.errorText}>⚠ {errors.phone}</Text>}
-              </View>
-
-              {/* Continue Button */}
-              <TouchableOpacity
-                style={styles.submitBtn}
-                onPress={handleContinueToAccount}
-                activeOpacity={0.88}
-              >
-                <Text style={styles.submitText}>Continue →</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {/* ================= STEP 2 ================= */}
-          {step === 2 && (
-            <View style={styles.fieldsContainer}>
-              <Text style={styles.sectionTitle}>Create your login</Text>
-
-              {/* Hidden Email field for browser password manager */}
-              {Platform.OS === 'web' && (
-                <input
-                  type="text"
-                  name="username"
-                  autoComplete="username"
-                  value={formData.email}
-                  readOnly
-                  style={{ display: 'none' }}
-                />
-              )}
-
-              {/* Username */}
-              <View style={styles.fieldBox}>
-                <Text style={styles.label}>
-                  Username <Text style={styles.required}>*</Text>
-                </Text>
-                <TextInput
-                  style={[styles.input, errors.username && styles.inputError]}
-                  value={formData.username}
-                  onChangeText={(v) => updateField('username', v)}
-                  placeholder="Choose a username"
-                  placeholderTextColor="#A79AC5"
-                  autoCapitalize="none"
-                  autoComplete="nickname"
-                />
-                {errors.username && <Text style={styles.errorText}>⚠ {errors.username}</Text>}
-              </View>
-
-              {/* Password */}
-              <View style={styles.fieldBox}>
-                <Text style={styles.label}>
-                  Password <Text style={styles.required}>*</Text>
-                </Text>
-                <View style={styles.passwordWrap}>
-                  <TextInput
-                    style={[styles.input, errors.password && styles.inputError, { flex: 1 }]}
-                    value={formData.password}
-                    onChangeText={(v) => updateField('password', v)}
-                    placeholder="Create a password (min 6 chars)"
-                    placeholderTextColor="#A79AC5"
-                    secureTextEntry={!showPassword}
-                    autoCapitalize="none"
-                    autoComplete="new-password"
-                  />
-                  <TouchableOpacity
-                    style={styles.eyeBtnInside}
-                    onPress={() => setShowPassword(!showPassword)}
-                  >
-                    <Text style={{ fontSize: 16 }}>{showPassword ? '🙈' : '👁️'}</Text>
-                  </TouchableOpacity>
-                </View>
-                {errors.password && <Text style={styles.errorText}>⚠ {errors.password}</Text>}
-              </View>
-
-              {/* Confirm Password */}
-              <View style={styles.fieldBox}>
-                <Text style={styles.label}>
-                  Confirm Password <Text style={styles.required}>*</Text>
-                </Text>
-                <View style={styles.passwordWrap}>
-                  <TextInput
-                    style={[styles.input, errors.confirmPassword && styles.inputError, { flex: 1 }]}
-                    value={formData.confirmPassword}
-                    onChangeText={(v) => updateField('confirmPassword', v)}
-                    placeholder="Re-enter your password"
-                    placeholderTextColor="#A79AC5"
-                    secureTextEntry={!showConfirmPassword}
-                    autoCapitalize="none"
-                    autoComplete="new-password"
-                  />
-                  <TouchableOpacity
-                    style={styles.eyeBtnInside}
-                    onPress={() => setShowConfirmPassword(!showConfirmPassword)}
-                  >
-                    <Text style={{ fontSize: 16 }}>{showConfirmPassword ? '🙈' : '👁️'}</Text>
-                  </TouchableOpacity>
-                </View>
-                {errors.confirmPassword && <Text style={styles.errorText}>⚠ {errors.confirmPassword}</Text>}
-              </View>
-
-              {/* Guidelines checkbox */}
-              <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setAgreed(!agreed)}
-                activeOpacity={0.8}
-              >
-                <View style={[styles.checkbox, agreed && styles.checkboxActive]}>
-                  {agreed && <Text style={styles.checkboxTick}>✓</Text>}
-                </View>
-                <Text style={styles.checkboxLabel}>
-                  I agree to AlphaCare's <Text style={styles.linkText}>Safe Community Guidelines</Text>
-                </Text>
-              </TouchableOpacity>
-              {errors.agreed && <Text style={styles.errorText}>⚠ {errors.agreed}</Text>}
-
-              {errors.general && (
-                <View style={styles.generalErrorBox}>
-                  <Text style={styles.generalErrorText}>⚠ {errors.general}</Text>
-                </View>
-              )}
-
-              {/* Actions */}
-              <View style={styles.btnRow}>
-                <TouchableOpacity
-                  style={styles.backBtn}
-                  onPress={() => setStep(1)}
-                  disabled={isSubmitting}
-                >
-                  <Text style={styles.backBtnText}>← Back</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.createBtn}
-                  onPress={handleCreateAccount}
-                  disabled={isSubmitting}
-                  activeOpacity={0.88}
-                >
-                  {isSubmitting ? (
-                    <ActivityIndicator color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.submitText}>Create Account ✨</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {/* Login Footer */}
-          <View style={styles.loginRow}>
-            <Text style={styles.loginText}>Already have an account? </Text>
-            <TouchableOpacity onPress={() => navigation.navigate('Login')}>
-              <Text style={styles.loginLink}>Log in</Text>
+            <TouchableOpacity
+              style={styles.backToRoleBtn}
+              onPress={() => {
+                if (navigation && typeof navigation.canGoBack === 'function' && navigation.canGoBack()) {
+                  navigation.goBack();
+                } else if (navigation && typeof navigation.navigate === 'function') {
+                  navigation.navigate('RoleSelection');
+                }
+              }}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.backToRoleBtnText}>← {t('common.back', 'Back')}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1040,13 +783,52 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAF5FF',
     borderWidth: 1.5,
     borderColor: '#E6DDF8',
-    borderRadius: 16,
+    borderRadius: 14,
     paddingHorizontal: 16,
     paddingVertical: 14,
     fontSize: 14.5,
     color: '#26345D',
     fontWeight: '600',
     outlineStyle: 'none',
+  },
+  inputFocused: {
+    borderColor: '#7C3AED',
+    backgroundColor: '#FAF5FF',
+    shadowColor: '#7C3AED',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  strengthContainer: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  strengthBarRow: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 4,
+  },
+  strengthSegment: {
+    flex: 1,
+    height: 4,
+    borderRadius: 2,
+  },
+  strengthLabelText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  matchStatusRow: {
+    marginTop: 6,
+  },
+  matchStatusText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   inputError: {
     borderColor: '#F472B6',
@@ -1307,6 +1089,34 @@ const styles = StyleSheet.create({
     shadowRadius: 16,
     elevation: 6,
   },
+  googleButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    paddingVertical: 14,
+    marginTop: 14,
+    marginBottom: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  googleMark: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#4285F4',
+    marginRight: 10,
+  },
+  googleButtonText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#334155',
+  },
   loginRow: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -1322,5 +1132,82 @@ const styles = StyleSheet.create({
     color: '#7656D6',
     fontSize: 13.5,
     fontWeight: '800',
+  },
+  childRestrictionCard: {
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1.5,
+    borderColor: '#D8B4FE',
+    borderRadius: 20,
+    padding: 24,
+    alignItems: 'center',
+    marginBottom: 24,
+    shadowColor: '#8B5CF6',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+  },
+  restrictionIconBox: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#F3E8FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+    borderWidth: 1.5,
+    borderColor: '#C084FC',
+  },
+  restrictionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#581C87',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  restrictionMessage: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#7E22CE',
+    textAlign: 'center',
+    marginBottom: 8,
+    lineHeight: 20,
+  },
+  restrictionSubNotice: {
+    fontSize: 13,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 18,
+    marginBottom: 20,
+  },
+  goToLoginBtn: {
+    backgroundColor: '#7C3AED',
+    paddingVertical: 12,
+    paddingHorizontal: 28,
+    borderRadius: 14,
+    marginBottom: 10,
+    width: '100%',
+    alignItems: 'center',
+    shadowColor: '#7C3AED',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+  },
+  goToLoginBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  backToRoleBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 12,
+    backgroundColor: '#EDE9FE',
+    width: '100%',
+    alignItems: 'center',
+  },
+  backToRoleBtnText: {
+    color: '#6D28D9',
+    fontSize: 13.5,
+    fontWeight: '700',
   },
 });

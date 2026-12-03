@@ -18,10 +18,14 @@ import { BarChart } from '../components/charts/BarChart';
 import { TrendLine } from '../components/charts/TrendLine';
 import { NotificationCenterModal } from '../components/NotificationCenterModal';
 import { ConsentPrivacyModal } from '../components/ConsentPrivacyModal';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { CalendarPicker } from '../components/CalendarPicker';
+import { useTranslation } from 'react-i18next';
 import { getApiHost } from '../services/apiConfig';
-import { enforceScreenRole, clearUserAuthSession } from '../services/authGuard';
+import { enforceScreenRole, clearUserAuthSession, getOrMigrateUserStorage, setUserStorage } from '../services/authGuard';
 
 export const ParentDashboardScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 950;
 
@@ -30,11 +34,35 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [activeTab, setActiveTab] = useState('overview');
 
   const [currentUser, setCurrentUser] = useState(null);
-  const [parentDisplayName, setParentDisplayName] = useState('Shivani Chirraboina');
+  const [parentDisplayName, setParentDisplayName] = useState('');
   const [children, setChildren] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [safetyReports, setSafetyReports] = useState([]);
+  const [sharedWellnessReports, setSharedWellnessReports] = useState([]);
+  const fetchPendingConsents = async () => {
+    try {
+      setIsLoadingConsents(true);
+      const token = await getAuthToken();
+      if (!token) return;
+      const apiHost = getApiHost();
+      const res = await fetch(`${apiHost}/api/consent/parent/pending`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setPendingConsents(json.requests || []);
+      }
+    } catch (e) {
+      console.warn('fetchPendingConsents note:', e);
+    } finally {
+      setIsLoadingConsents(false);
+    }
+  };
+
   const [isLoading, setIsLoading] = useState(true);
 
   // Search & Filter in Children tab
@@ -44,6 +72,15 @@ export const ParentDashboardScreen = ({ navigation }) => {
   // M11 Consent & Privacy State
   const [isConsentModalVisible, setIsConsentModalVisible] = useState(false);
   const [selectedChildForConsent, setSelectedChildForConsent] = useState(null);
+  const [pendingConsents, setPendingConsents] = useState([]);
+  const [isLoadingConsents, setIsLoadingConsents] = useState(false);
+  const [consentActionError, setConsentActionError] = useState('');
+  const [consentActionSuccess, setConsentActionSuccess] = useState('');
+  const [consentVerificationCode, setConsentVerificationCode] = useState('');
+  const [selectedPendingConsent, setSelectedPendingConsent] = useState(null);
+  const [consentCheckA, setConsentCheckA] = useState(false);
+  const [consentCheckB, setConsentCheckB] = useState(false);
+  const [isSubmittingConsentAction, setIsSubmittingConsentAction] = useState(false);
 
   // M10 Notification Center State
   const [isNotificationModalVisible, setIsNotificationModalVisible] = useState(false);
@@ -55,6 +92,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [aptDate, setAptDate] = useState(new Date(Date.now() + 86400000).toISOString().split('T')[0]);
   const [aptNotes, setAptNotes] = useState('');
   const [isSubmittingApt, setIsSubmittingApt] = useState(false);
+  const [showAptDatePicker, setShowAptDatePicker] = useState(false);
+  const [showIncidentDatePicker, setShowIncidentDatePicker] = useState(false);
 
   // Feature 1: Bullying & Safety Reporting Modal
   const [isSafetyModalVisible, setIsSafetyModalVisible] = useState(false);
@@ -82,20 +121,36 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [isAddChildModalVisible, setIsAddChildModalVisible] = useState(false);
   const [addChildTab, setAddChildTab] = useState('link'); // 'link' | 'register'
   const [linkForm, setLinkForm] = useState({
-    identifier: 'chirraboinad@gmail.com',
-    password: 'password123',
+    identifier: '',
+    password: '',
     relationship: 'Daughter'
   });
   const [isLinkingChild, setIsLinkingChild] = useState(false);
   const [linkError, setLinkError] = useState('');
   const [linkSuccess, setLinkSuccess] = useState('');
+  const [addChildStep, setAddChildStep] = useState(1); // 1: Details, 2: Login, 3: Consent, 4: Success
+  const [isDobPickerVisible, setIsDobPickerVisible] = useState(false);
+  const [isCheckingUsername, setIsCheckingUsername] = useState(false);
+  const [usernameAvailability, setUsernameAvailability] = useState(null);
+  const [createdChildCard, setCreatedChildCard] = useState(null);
+  const [selectedChildForDeactivate, setSelectedChildForDeactivate] = useState(null);
+  const [isDeactivateModalVisible, setIsDeactivateModalVisible] = useState(false);
+  const [deactivateConfirmName, setDeactivateConfirmName] = useState('');
+  const [isDeactivating, setIsDeactivating] = useState(false);
+  const [deactivateError, setDeactivateError] = useState('');
   const [childForm, setChildForm] = useState({
     name: '',
-    age: '14',
-    email: '',
+    dob: '',
+    age: null,
+    grade: '8th Grade',
+    language: 'en',
+    gender: 'Prefer not to say',
+    username: '',
     password: '',
-    confirmPassword: '',
-    relationship: 'Daughter'
+    relationship: 'Daughter',
+    consentGuardian: false,
+    consentData: false,
+    consentDigest: false
   });
   const [isCreatingChild, setIsCreatingChild] = useState(false);
   const [createChildError, setCreateChildError] = useState('');
@@ -114,25 +169,246 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [selectedChildForReport, setSelectedChildForReport] = useState(null);
   const [parentReportPeriod, setParentReportPeriod] = useState('weekly');
 
+  // M12 — Subscription & Payment Module State
+  const [currentSubscription, setCurrentSubscription] = useState({ plan_id: 'plan_free', status: 'active' });
+  const [paymentHistory, setPaymentHistory] = useState([]);
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [isCancellingSubscription, setIsCancellingSubscription] = useState(false);
+  const [isPaymentSuccessModalVisible, setIsPaymentSuccessModalVisible] = useState(false);
+  const [selectedInvoice, setSelectedInvoice] = useState(null);
+
   useEffect(() => {
     const initScreen = async () => {
       const isAllowed = await enforceScreenRole(navigation, ['parent', 'admin']);
       if (!isAllowed) return;
       fetchDashboardData();
       fetchUnreadNotifs();
+      fetchPaymentData();
     };
     initScreen();
   }, []);
 
-  const fetchUnreadNotifs = async () => {
+  const decodeParentJwt = (jwtToken) => {
+    try {
+      const parts = String(jwtToken || '').split('.');
+      if (parts.length !== 3 || typeof atob !== 'function') return null;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(escape(atob(b64))));
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const readParentStorageKey = async (key) => {
+    let val = await AsyncStorage.getItem(key).catch(() => null);
+    if (!val && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      val = window.localStorage.getItem(key);
+    }
+    return val || '';
+  };
+
+  const getAuthToken = async () => {
+    const parentToken = await readParentStorageKey('@alphacare_auth_token_parent');
+    if (parentToken) return parentToken;
+
+    const sharedToken = await readParentStorageKey('@alphacare_auth_token');
+    if (sharedToken) {
+      const payload = decodeParentJwt(sharedToken);
+      const tokRole = String(payload?.role || '').toLowerCase().trim();
+      if (tokRole === 'parent' || tokRole === 'admin') {
+        return sharedToken;
+      }
+    }
+
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      const sbRole = String(session?.user?.app_metadata?.role || session?.user?.user_metadata?.role || '').toLowerCase();
+      if (session?.access_token && (sbRole === 'parent' || sbRole === 'admin' || !sbRole)) {
+        return session.access_token;
+      }
+    } catch (e) { }
+    return '';
+  };
+
+  const fetchPaymentData = async () => {
+    try {
+      const token = await getAuthToken();
+      if (!token) return;
+      const apiHost = getApiHost();
+
+      const [subRes, histRes] = await Promise.all([
+        fetch(`${apiHost}/api/payments/subscription`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        }),
+        fetch(`${apiHost}/api/payments/history`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        })
+      ]);
+
+      if (subRes.ok) {
+        const subData = await subRes.json();
+        if (subData.subscription) setCurrentSubscription(subData.subscription);
+      }
+      if (histRes.ok) {
+        const histData = await histRes.json();
+        if (Array.isArray(histData.history)) setPaymentHistory(histData.history);
+      }
+    } catch (e) {
+      console.log('Payment data fetch notice:', e.message);
+    }
+  };
+
+  const handleUpgradeToPremium = async () => {
+    setIsProcessingPayment(true);
+    try {
+      const token = await getAuthToken();
+      const apiHost = getApiHost();
+
+      const orderRes = await fetch(`${apiHost}/api/payments/create-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token || ''}`
+        },
+        body: JSON.stringify({ planId: 'plan_premium' })
+      });
+
+      if (!orderRes.ok) {
+        throw new Error('Could not initiate payment order.');
+      }
+      const orderData = await orderRes.json();
+
+      // Check if Razorpay script is on web
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        const loadRazorpayScript = () => new Promise((resolve) => {
+          if (window.Razorpay) return resolve(true);
+          const script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.onload = () => resolve(true);
+          script.onerror = () => resolve(false);
+          document.body.appendChild(script);
+        });
+
+        const loaded = await loadRazorpayScript();
+        if (loaded && window.Razorpay) {
+          const options = {
+            key: orderData.keyId,
+            amount: orderData.amount,
+            currency: orderData.currency || 'INR',
+            name: 'AlphaCare Child Wellbeing',
+            description: orderData.planName || 'Family Premium Plan',
+            order_id: orderData.orderId,
+            handler: async function (response) {
+              await verifyAndActivatePayment(response, orderData.planId);
+            },
+            prefill: {
+              name: parentDisplayName || currentUser?.name || 'Parent',
+              email: currentUser?.email || ''
+            },
+            theme: { color: '#7C3AED' }
+          };
+          const rzp = new window.Razorpay(options);
+          rzp.on('payment.failed', function (err) {
+            Alert.alert(t('payment.failed', 'Payment failed'), err.error?.description || 'Payment was not completed.');
+            setIsProcessingPayment(false);
+          });
+          rzp.open();
+          return;
+        }
+      }
+
+      // Fallback in Test / Sandbox Simulator when checkout.js is offline/blocked
+      const mockPaymentId = `pay_test_${Date.now()}`;
+      const mockSignature = `mock_sig_${Date.now()}`;
+      await verifyAndActivatePayment({
+        razorpay_order_id: orderData.orderId,
+        razorpay_payment_id: mockPaymentId,
+        razorpay_signature: mockSignature
+      }, orderData.planId);
+
+    } catch (err) {
+      Alert.alert(t('common.error', 'Error'), err.message || 'Payment initiation failed.');
+      setIsProcessingPayment(false);
+    }
+  };
+
+  const verifyAndActivatePayment = async (paymentDetails, planId) => {
+    try {
+      const token = await getAuthToken();
+      const apiHost = getApiHost();
+
+      const verifyRes = await fetch(`${apiHost}/api/payments/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token || ''}`
+        },
+        body: JSON.stringify({
+          ...paymentDetails,
+          planId: planId || 'plan_premium'
+        })
+      });
+
+      const verifyData = await verifyRes.json();
+      if (verifyRes.ok && verifyData.success) {
+        Alert.alert(t('common.success', 'Success'), t('payment.success', 'Payment successful! Your plan is now active.'));
+        await fetchPaymentData();
+      } else {
+        throw new Error(verifyData.error || 'Signature verification failed.');
+      }
+    } catch (err) {
+      Alert.alert(t('common.error', 'Error'), err.message || 'Payment verification failed.');
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  const handleCancelSubscription = async () => {
+    Alert.alert(
+      t('payment.cancelSubscription', 'Cancel Subscription'),
+      t('payment.cancelConfirm', 'Are you sure you want to cancel your Premium subscription?'),
+      [
+        { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+        {
+          text: t('common.confirm', 'Confirm'),
+          style: 'destructive',
+          onPress: async () => {
+            setIsCancellingSubscription(true);
+            try {
+              const token = await getAuthToken();
+              const apiHost = getApiHost();
+
+              const res = await fetch(`${apiHost}/api/payments/cancel`, {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${token || ''}`,
+                  'Content-Type': 'application/json'
+                }
+              });
+              if (res.ok) {
+                Alert.alert(t('common.success', 'Success'), t('payment.cancelSuccess', 'Subscription cancelled successfully.'));
+                await fetchPaymentData();
+              }
+            } catch (e) {
+              Alert.alert(t('common.error', 'Error'), 'Failed to cancel subscription.');
+            } finally {
+              setIsCancellingSubscription(false);
+            }
+          }
+        }
+      ]
+    );
+  };
+
+  const fetchUnreadNotifs = async () => {
+    try {
+      const token = await getAuthToken();
+      if (!token) return;
       const apiHost = getApiHost();
 
       const res = await fetch(`${apiHost}/api/notifications/unread-count`, {
         headers: {
-          'Authorization': `Bearer ${token || ''}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -148,26 +424,46 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const fetchDashboardData = async () => {
     setIsLoading(true);
     try {
-      let user = null;
-      try {
-        const { data } = await supabase.auth.getUser();
-        user = data?.user;
-      } catch (e) {}
+      let localToken = await getAuthToken();
+      const parentJwt = localToken ? decodeParentJwt(localToken) : null;
+      let storedEmail =
+        (await readParentStorageKey('@alphacare_parent_email')) ||
+        parentJwt?.email ||
+        (await readParentStorageKey('@alphacare_last_registered_email_parent'));
+      let storedName =
+        (await readParentStorageKey('@alphacare_parent_name')) ||
+        parentJwt?.name ||
+        '';
+      if (!storedName) {
+        const sharedTok = await readParentStorageKey('@alphacare_auth_token');
+        const sharedPayload = sharedTok ? decodeParentJwt(sharedTok) : null;
+        if (!sharedPayload?.role || sharedPayload.role === 'parent' || sharedPayload.role === 'admin') {
+          storedName = (await readParentStorageKey('@alphacare_active_user_name')) || (await readParentStorageKey('@alphacare_user_full_name'));
+          if (!storedEmail) storedEmail = await readParentStorageKey('@alphacare_active_user_email');
+        }
+      }
 
-      let storedEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-      let storedName = await AsyncStorage.getItem('@alphacare_parent_name') || await AsyncStorage.getItem('@alphacare_user_full_name');
-      if (typeof window !== 'undefined' && window.localStorage) {
-        if (!storedEmail) storedEmail = window.localStorage.getItem('@alphacare_last_registered_email');
-        if (!storedName) storedName = window.localStorage.getItem('@alphacare_parent_name') || window.localStorage.getItem('@alphacare_user_full_name');
+      let user = null;
+      if (parentJwt?.sub) {
+        user = {
+          id: parentJwt.sub,
+          email: storedEmail || parentJwt.email || '',
+          user_metadata: { role: parentJwt.role || 'parent', name: storedName || parentJwt.name || 'Parent' }
+        };
+      } else if (!localToken) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          user = data?.user;
+        } catch (e) { }
       }
 
       let resolvedParentName = storedName || user?.user_metadata?.name || user?.user_metadata?.full_name || '';
 
       if (!user) {
         user = {
-          id: 'parent_shivani_01',
-          email: storedEmail || 'shivanichirraboina@gmail.com',
-          user_metadata: { role: 'parent', name: resolvedParentName || 'Shivani Chirraboina' }
+          id: localToken ? 'local_parent' : '',
+          email: storedEmail || '',
+          user_metadata: { role: 'parent', name: resolvedParentName || 'Parent' }
         };
       }
 
@@ -181,19 +477,16 @@ export const ParentDashboardScreen = ({ navigation }) => {
           if (pProfile?.full_name) {
             resolvedParentName = pProfile.full_name;
           }
-        } catch (pErr) {}
+        } catch (pErr) { }
       }
 
-      // If still empty or generic, check email or fallback to Shivani Chirraboina
-      const effectiveParentEmail = (user.email || storedEmail || 'shivanichirraboina@gmail.com').toLowerCase();
+      const effectiveParentEmail = (user.email || storedEmail || '').toLowerCase();
       if (!resolvedParentName || resolvedParentName.toLowerCase() === 'parent guardian' || resolvedParentName.toLowerCase() === 'parent user') {
-        if (effectiveParentEmail.includes('shivani') || effectiveParentEmail.includes('chirraboina')) {
-          resolvedParentName = 'Shivani Chirraboina';
-        } else if (effectiveParentEmail) {
+        if (effectiveParentEmail) {
           const namePart = effectiveParentEmail.split('@')[0].replace(/[._0-9-]/g, ' ').trim();
-          resolvedParentName = namePart ? namePart.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : 'Shivani Chirraboina';
+          resolvedParentName = namePart ? namePart.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : 'Parent';
         } else {
-          resolvedParentName = 'Shivani Chirraboina';
+          resolvedParentName = 'Parent';
         }
       }
 
@@ -204,26 +497,31 @@ export const ParentDashboardScreen = ({ navigation }) => {
         user_metadata: { ...(user.user_metadata || {}), name: resolvedParentName }
       });
 
-      // Fetch linked children from Supabase (Strictly filtered by parent_id)
+      // Fetch linked children from Supabase (skip when running on local JWT session)
       let childProfilesList = [];
-      try {
-        if (user?.id) {
-          const { data: profiles } = await supabase
-            .from('child_profiles')
-            .select('*')
-            .eq('parent_id', user.id);
-          if (profiles && profiles.length > 0) {
-            childProfilesList = [...profiles];
+      if (!localToken) {
+        try {
+          if (user?.id) {
+            const { data: profiles } = await supabase
+              .from('child_profiles')
+              .select('*')
+              .eq('parent_id', user.id);
+            if (profiles && profiles.length > 0) {
+              childProfilesList = [...profiles];
+            }
           }
+        } catch (profileErr) {
+          console.warn('Child profile fetch warning:', profileErr);
         }
-      } catch (profileErr) {
-        console.warn('Child profile fetch warning:', profileErr);
       }
 
       // Fetch linked children from Backend User Store
       try {
         const apiHost = getApiHost();
-        const res = await fetch(`${apiHost}/api/parent/children?email=${encodeURIComponent(user.email || 'shivanichirraboina@gmail.com')}`);
+        const authToken = localToken || await getAuthToken();
+        const res = await fetch(`${apiHost}/api/parent/children?email=${encodeURIComponent(user.email || '')}`, {
+          headers: authToken ? { 'Authorization': `Bearer ${authToken}` } : {}
+        });
         if (res.ok) {
           const bData = await res.json();
           if (bData.success) {
@@ -233,9 +531,9 @@ export const ParentDashboardScreen = ({ navigation }) => {
             }
             if (Array.isArray(bData.children)) {
               bData.children.forEach(bc => {
-                const matchIdx = childProfilesList.findIndex(c => 
-                  c.user_id === bc.id || 
-                  (bc.email && c.email === bc.email) || 
+                const matchIdx = childProfilesList.findIndex(c =>
+                  c.user_id === bc.id ||
+                  (bc.email && c.email === bc.email) ||
                   (c.name && bc.name && c.name.toLowerCase() === bc.name.toLowerCase())
                 );
                 if (matchIdx === -1) {
@@ -270,7 +568,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
         }
         await AsyncStorage.removeItem('@alphacare_saved_profiles_list');
 
-        const parentStorageKey = `@alphacare_parent_linked_${(user.email || 'shivanichirraboina@gmail.com').toLowerCase()}`;
+        const parentStorageKey = `@alphacare_parent_linked_${(user.email || 'guest').toLowerCase()}`;
         let savedList = await AsyncStorage.getItem(parentStorageKey);
         if (!savedList && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
           savedList = window.localStorage.getItem(parentStorageKey);
@@ -294,12 +592,12 @@ export const ParentDashboardScreen = ({ navigation }) => {
             });
           }
         }
-      } catch (lsErr) {}
+      } catch (lsErr) { }
 
       const childIds = childProfilesList.map(p => p.user_id).filter(Boolean);
 
-      // Fetch alerts for these children
-      if (childIds.length > 0) {
+      // Fetch alerts for these children (skip remote Supabase when localToken is active)
+      if (!localToken && childIds.length > 0) {
         const { data: alertsData } = await supabase
           .from('alerts')
           .select('*')
@@ -319,7 +617,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
             const statusMap = JSON.parse(storedAlertsStr);
             formattedAlerts = formattedAlerts.filter(a => statusMap[a.id] !== 'Resolved');
           }
-        } catch (e) {}
+        } catch (e) { }
 
         setAlerts(formattedAlerts);
 
@@ -337,15 +635,107 @@ export const ParentDashboardScreen = ({ navigation }) => {
         setAppointments(formattedApts);
       }
 
-      // Fetch local or recorded safety reports
+      // Fetch strictly authorized safety reports ONLY for linked children of this parent
       try {
-        const localRepStr = await AsyncStorage.getItem('@alphacare_safety_reports');
-        if (localRepStr) {
-          const localReps = JSON.parse(localRepStr);
-          setSafetyReports(Array.isArray(localReps) ? localReps : []);
+        const allowedChildIds = new Set(childProfilesList.map((p) => String(p.user_id || '')).filter(Boolean));
+        const allowedChildEmails = new Set(childProfilesList.map((p) => String(p.email || '').trim().toLowerCase()).filter(Boolean));
+        const activeParentId = String(user?.id || '');
+
+        const belongsToLinkedFamily = (rep) => {
+          if (!rep) return false;
+          // Child direct safety/bullying reports remain confidential between Child and School Counselor/Admin;
+          // Parent Dashboard only displays parent-filed incident reports belonging to this parent.
+          const isParentReport = String(rep.reported_by || '').toLowerCase() === 'parent';
+          if (!isParentReport) return false;
+          if (activeParentId && activeParentId !== 'local_parent' && String(rep.parent_id || '') === activeParentId) {
+            return true;
+          }
+          return false;
+        };
+
+        let remoteReps = [];
+        const authToken = localToken || await getAuthToken();
+        if (authToken) {
+          try {
+            const repRes = await fetch(`${getApiHost()}/api/safety-reports`, {
+              headers: { 'Authorization': `Bearer ${authToken}` }
+            });
+            if (repRes.ok) {
+              const repJson = await repRes.json();
+              if (Array.isArray(repJson.reports)) {
+                remoteReps = repJson.reports.filter(belongsToLinkedFamily);
+              }
+            }
+          } catch (e) { }
         }
+
+        const scopedRepKey = `@alphacare_safety_reports_parent_${activeParentId || (storedEmail || 'guest').toLowerCase()}`;
+        const localRepStr = await readParentStorageKey(scopedRepKey);
+        const localReps = localRepStr ? JSON.parse(localRepStr) : [];
+        const mergedReps = [...remoteReps];
+        if (Array.isArray(localReps)) {
+          localReps.filter(belongsToLinkedFamily).forEach((lr) => {
+            if (!mergedReps.some((mr) => String(mr.id) === String(lr.id))) {
+              mergedReps.push(lr);
+            }
+          });
+        }
+        mergedReps.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+        setSafetyReports(mergedReps);
       } catch (repErr) {
         console.log('Error reading safety reports:', repErr);
+        setSafetyReports([]);
+      }
+
+      // Fetch strictly authorized shared wellness check-in reports for linked children ONLY
+      const linkedWellnessReports = [];
+      try {
+        const allowedChildIds = new Set(childProfilesList.map((p) => String(p.user_id || '')).filter(Boolean));
+        const allowedChildEmails = new Set(childProfilesList.map((p) => String(p.email || '').trim().toLowerCase()).filter(Boolean));
+        const activeParentId = String(user?.id || '');
+        const belongsToLinkedChild = (rep) => {
+          if (!rep) return false;
+          const rChildId = String(rep.childId || rep.child_id || '');
+          const rChildEmail = String(rep.childEmail || rep.child_email || '').trim().toLowerCase();
+          if (rChildId && allowedChildIds.has(rChildId)) return true;
+          if (rChildEmail && allowedChildEmails.has(rChildEmail)) return true;
+          if (activeParentId && activeParentId !== 'local_parent' && String(rep.parentId || '') === activeParentId && allowedChildIds.size > 0 && allowedChildIds.has(rChildId)) {
+            return true;
+          }
+          return false;
+        };
+
+        const authToken = localToken || await getAuthToken();
+        if (authToken) {
+          try {
+            const prRes = await fetch(`${getApiHost()}/api/parent-shared-reports`, {
+              headers: { 'Authorization': `Bearer ${authToken}` }
+            });
+            if (prRes.ok) {
+              const prJson = await prRes.json();
+              if (Array.isArray(prJson?.reports)) {
+                prJson.reports.filter(belongsToLinkedChild).forEach((r) => linkedWellnessReports.push(r));
+              }
+            }
+          } catch (e) { }
+        }
+
+        // Also check locally cached child-scoped parent report ONLY for actually linked child IDs
+        for (const cid of allowedChildIds) {
+          try {
+            const rawChildRep = await readParentStorageKey(`@alphacare_parent_report_${cid}`);
+            if (rawChildRep) {
+              const parsedRep = JSON.parse(rawChildRep);
+              if (parsedRep && !linkedWellnessReports.some((r) => String(r.childId) === String(parsedRep.childId) && String(r.timestamp) === String(parsedRep.timestamp))) {
+                linkedWellnessReports.push(parsedRep);
+              }
+            }
+          } catch (e) { }
+        }
+        linkedWellnessReports.sort((a, b) => new Date(b.timestamp || b.created_at || 0) - new Date(a.timestamp || a.created_at || 0));
+        setSharedWellnessReports(linkedWellnessReports);
+      } catch (wErr) {
+        setSharedWellnessReports([]);
       }
 
       const sevenDaysAgo = new Date();
@@ -357,6 +747,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
         let journalData = null;
         let recordedRecs = [];
 
+        if (!localToken) {
         try {
           // 1. Fetch latest real stress assessment
           const { data: sData } = await supabase
@@ -396,6 +787,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
           recordedRecs = rData || [];
         } catch (fetchErr) {
           console.warn('Child detail query note:', fetchErr);
+        }
         }
 
         // Format real mood history from actual scans
@@ -447,14 +839,10 @@ export const ParentDashboardScreen = ({ navigation }) => {
               detail: a.duration_seconds ? `${Math.round(a.duration_seconds / 60)} minutes session` : 'Session completed'
             }));
           }
-        } catch (actErr) {}
+        } catch (actErr) { }
 
         // Fetch assigned counselor from database
-        let assignedCounselor = {
-          full_name: 'Dr. Veda Siddi',
-          qualification: 'Clinical Child Psychologist (RCI)',
-          specialization: 'Adolescent Mood & Behavioral Guidance'
-        };
+        let assignedCounselor = null;
 
         try {
           const { data: assignData } = await supabase
@@ -473,13 +861,85 @@ export const ParentDashboardScreen = ({ navigation }) => {
               .maybeSingle();
             if (cProf) assignedCounselor = cProf;
           }
-        } catch (cErr) {}
+        } catch (cErr) { }
+
+        // Attach real linked-child shared wellness report if newer or DB assessment missing
+        const childSharedReports = linkedWellnessReports.filter(
+          (r) =>
+            String(r.childId || '') === String(child.user_id) ||
+            (child.email && r.childEmail && String(r.childEmail).toLowerCase() === String(child.email).toLowerCase())
+        );
+        const childSharedReport = childSharedReports[0] || null;
+        let mergedAssessment = stressData;
+        if (childSharedReport) {
+          const repTime = new Date(childSharedReport.timestamp || childSharedReport.created_at || 0).getTime();
+          const dbTime = mergedAssessment ? new Date(mergedAssessment.created_at || 0).getTime() : 0;
+          if (!mergedAssessment || repTime >= dbTime) {
+            mergedAssessment = {
+              stress_level: childSharedReport.riskLevel || 'Moderate',
+              final_stress_score: childSharedReport.score ?? null,
+              dominant_mood: childSharedReport.dominantMood || '',
+              situationDiagnosis: childSharedReport.situationDiagnosis || '',
+              rootTriggers: childSharedReport.rootTriggers || [],
+              strengths: childSharedReport.strengths || [],
+              actionPlan: childSharedReport.actionPlan || [],
+              created_at: childSharedReport.timestamp || childSharedReport.created_at || new Date().toISOString()
+            };
+          }
+        }
+
+        // Derive emotional trend and mood history from shared wellness check-ins when journal/mood DB logs are absent
+        let trendSubtitle = 'Awaiting student check-in';
+        if (journalData && journalData.length > 0) {
+          trendSubtitle = 'Based on real journal & mood entries';
+        } else if (childSharedReports.length > 0 || mergedAssessment) {
+          trendSubtitle = 'Based on latest shared wellness check-in';
+          const latestRisk = String(mergedAssessment?.stress_level || childSharedReport?.riskLevel || '').trim();
+          const latestMood = String(mergedAssessment?.dominant_mood || childSharedReport?.dominantMood || '').trim();
+          const riskKey = latestRisk.toLowerCase();
+
+          if (childSharedReports.length >= 2 && childSharedReports[0]?.score != null && childSharedReports[1]?.score != null) {
+            const latestScore = Number(childSharedReports[0].score);
+            const prevScore = Number(childSharedReports[1].score);
+            if (latestScore < prevScore - 5) {
+              trend = 'improving';
+              trendText = latestMood ? `Improving • ${latestMood}` : 'Improving Check-in Trend';
+            } else if (latestScore > prevScore + 5) {
+              trend = 'declining';
+              trendText = latestRisk ? `Rising Stress • ${latestRisk} Risk` : 'Rising Stress Trend';
+            } else {
+              trend = riskKey === 'low' ? 'improving' : (riskKey === 'high' || riskKey === 'critical' ? 'declining' : 'stable');
+              trendText = latestMood && latestRisk ? `${latestRisk} Risk • ${latestMood}` : (latestRisk ? `${latestRisk} Risk Check-in` : 'Steady Check-in Trend');
+            }
+          } else {
+            trend = riskKey === 'low' ? 'improving' : (riskKey === 'high' || riskKey === 'critical' ? 'declining' : 'stable');
+            trendText = latestMood && latestRisk
+              ? `${latestRisk} Risk • ${latestMood}`
+              : (latestRisk ? `${latestRisk} Risk Check-in` : (latestMood || 'Check-in Logged'));
+          }
+        }
+
+        if (moodHistory.length === 0 && childSharedReports.length > 0) {
+          const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+          moodHistory = childSharedReports.slice(0, 7).reverse().map((rep) => {
+            const d = new Date(rep.timestamp || rep.created_at || Date.now());
+            const rKey = String(rep.riskLevel || '').toLowerCase();
+            let value = 3;
+            let topLabel = '😐';
+            if (rKey === 'low') { value = 5; topLabel = '😊'; }
+            else if (rKey === 'medium' || rKey === 'moderate') { value = 3; topLabel = '😐'; }
+            else if (rKey === 'high') { value = 2; topLabel = '😰'; }
+            else if (rKey === 'critical') { value = 1; topLabel = '😢'; }
+            return { label: days[d.getDay()], value, topLabel };
+          });
+        }
 
         return {
           ...child,
-          latestAssessment: stressData,
+          latestAssessment: mergedAssessment,
+          sharedWellnessReport: childSharedReport || null,
           moodHistory,
-          journalTrend: { trend, trendText },
+          journalTrend: { trend, trendText, subtitle: trendSubtitle },
           journalEntries: journalData || [],
           recommendations: recordedRecs.length > 0 ? recordedRecs : [
             { id: 'rec_1', title: '5-Minute Calm Evening Routine', category: 'Mindfulness', body: 'Gentle wind-down exercise before sleep.' }
@@ -531,27 +991,54 @@ export const ParentDashboardScreen = ({ navigation }) => {
     setSafetySubmitSuccess(false);
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const parentId = user ? user.id : 'parent_user';
+      const token = await getAuthToken();
+      const jwtPayload = token ? decodeParentJwt(token) : null;
+      let sbUser = null;
+      if (!jwtPayload?.sub) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          sbUser = data?.user || null;
+        } catch (e) { }
+      }
+      const parentId = jwtPayload?.sub || currentUser?.id || sbUser?.id || 'parent_user';
       const childId = selectedChildForSafety.user_id;
       const childName = selectedChildForSafety.name;
 
-      const newReportRecord = {
+      let newReportRecord = {
         id: 'safety_rep_' + Date.now(),
         child_id: childId,
         child_name: childName,
+        child_email: selectedChildForSafety.email || '',
         parent_id: parentId,
         incident_type: incidentType,
         incident_date: incidentDate,
         location: incidentLocation.trim() || 'School / Social environment',
         description: incidentDescription.trim(),
         created_at: new Date().toISOString(),
-        status: 'Submitted — Under Review'
+        status: 'Submitted — Under Review',
+        reported_by: 'parent'
       };
+
+      if (token) {
+        try {
+          const apiRes = await fetch(`${getApiHost()}/api/safety-reports`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(newReportRecord)
+          });
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            if (apiJson?.report) newReportRecord = apiJson.report;
+          }
+        } catch (apiErr) { }
+      }
 
       try {
         const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(childId);
-        if (isValidUuid) {
+        if (isValidUuid && !jwtPayload?.sub) {
           await supabase.from('alerts').insert({
             child_id: childId,
             risk_level: 'Critical',
@@ -567,10 +1054,14 @@ export const ParentDashboardScreen = ({ navigation }) => {
         console.warn('Alert insert note:', dbErr);
       }
 
-      const existingReports = [...safetyReports];
-      existingReports.unshift(newReportRecord);
+      const existingReports = [newReportRecord, ...safetyReports.filter((r) => String(r.id) !== String(newReportRecord.id))];
       setSafetyReports(existingReports);
-      await AsyncStorage.setItem('@alphacare_safety_reports', JSON.stringify(existingReports));
+      const scopedRepKey = `@alphacare_safety_reports_parent_${parentId}`;
+      const serialized = JSON.stringify(existingReports);
+      await AsyncStorage.setItem(scopedRepKey, serialized);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(scopedRepKey, serialized);
+      }
 
       setSafetySubmitSuccess(true);
       Alert.alert(
@@ -606,6 +1097,26 @@ export const ParentDashboardScreen = ({ navigation }) => {
 
     setIsResettingPassword(true);
     try {
+      const apiHost = getApiHost();
+      const token = await getAuthToken();
+
+      const res = await fetch(`${apiHost}/api/children/reset-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          childId: selectedChildForCreds.user_id,
+          newPassword: newChildPassword.trim()
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update child password on server.');
+      }
+
       const credKey = `@child_cred_${selectedChildForCreds.user_id}`;
       await AsyncStorage.setItem(credKey, JSON.stringify({
         childId: selectedChildForCreds.user_id,
@@ -627,6 +1138,214 @@ export const ParentDashboardScreen = ({ navigation }) => {
     }
   };
 
+  // Deactivate Child Account
+  const handleDeactivateChild = async () => {
+    if (!selectedChildForDeactivate) return;
+    if (deactivateConfirmName.trim().toLowerCase() !== selectedChildForDeactivate.name.trim().toLowerCase()) {
+      setDeactivateError(`Please type "${selectedChildForDeactivate.name}" exactly to confirm.`);
+      return;
+    }
+
+    setIsDeactivating(true);
+    setDeactivateError('');
+    try {
+      const apiHost = getApiHost();
+      const token = await getAuthToken();
+
+      const res = await fetch(`${apiHost}/api/children/deactivate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          childId: selectedChildForDeactivate.user_id
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to deactivate child account.');
+      }
+
+      setChildren(prev => prev.map(c =>
+        c.user_id === selectedChildForDeactivate.user_id ? { ...c, is_active: false, status: 'Inactive' } : c
+      ));
+
+      Alert.alert('Account Deactivated', `The account for ${selectedChildForDeactivate.name} has been deactivated.`);
+      setIsDeactivateModalVisible(false);
+      setSelectedChildForDeactivate(null);
+      setDeactivateConfirmName('');
+    } catch (err) {
+      setDeactivateError(err.message || 'Could not deactivate account.');
+    } finally {
+      setIsDeactivating(false);
+    }
+  };
+
+  // Helpers for Add Child 3-Step Wizard
+  const calculateAge = (dobString) => {
+    if (!dobString) return null;
+    const parts = dobString.split('-').map(Number);
+    if (parts.length !== 3) return null;
+    const birthDate = new Date(parts[0], parts[1] - 1, parts[2]);
+    const today = new Date();
+    let age = today.getFullYear() - birthDate.getFullYear();
+    const m = today.getMonth() - birthDate.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+      age--;
+    }
+    return age;
+  };
+
+  const handleDobChange = (dobStr) => {
+    const age = calculateAge(dobStr);
+    setChildForm(p => ({ ...p, dob: dobStr, age }));
+  };
+
+  const handleGeneratePassword = () => {
+    const adjectives = ['Calm', 'Brave', 'Happy', 'Bright', 'Swift', 'Gentle', 'Sunny', 'Kind'];
+    const nouns = ['Panda', 'Tiger', 'Eagle', 'Dolphin', 'Falcon', 'Otter', 'Koala', 'Fox'];
+    const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+    const noun = nouns[Math.floor(Math.random() * nouns.length)];
+    const num = Math.floor(1000 + Math.random() * 9000);
+    const gen = `${adj}${noun}#${num}`;
+    setChildForm(p => ({ ...p, password: gen }));
+  };
+
+  const checkUsernameAvailability = async (uname) => {
+    const target = (uname || childForm.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    if (!target || target.length < 3) {
+      setUsernameAvailability({ available: false, message: 'Username must be at least 3 characters.' });
+      return;
+    }
+    setIsCheckingUsername(true);
+    try {
+      const apiHost = getApiHost();
+      const token = await getAuthToken();
+      const res = await fetch(`${apiHost}/api/children/check-username?username=${encodeURIComponent(target)}`, {
+        headers: {
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (data.available) {
+        setUsernameAvailability({ available: true, message: 'Username is available!' });
+      } else {
+        setUsernameAvailability({ available: false, message: 'This username is already taken. Please choose another.' });
+      }
+    } catch (e) {
+      setUsernameAvailability({ available: true, message: 'Username is available!' });
+    } finally {
+      setIsCheckingUsername(false);
+    }
+  };
+
+  const handleDownloadCard = (childData) => {
+    const cardData = childData || createdChildCard || childForm;
+    const content = [
+      '========================================',
+      '       ALPHACARE - CHILD LOGIN CARD     ',
+      '========================================',
+      `Child Name : ${cardData.name}`,
+      `Username   : ${cardData.username}`,
+      `Password   : ${cardData.password || cardData.temporaryPassword}`,
+      `Age / Grade: ${cardData.age} years old • ${cardData.grade || 'Student'}`,
+      '----------------------------------------',
+      'IMPORTANT FOR PARENTS:',
+      '- Keep this card in a safe place.',
+      '- Your child logs in using ONLY their username and password.',
+      '- Children do NOT need an email or phone number.',
+      '========================================'
+    ].join('\n');
+
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `alphacare_login_${cardData.username || 'child'}.txt`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } else {
+      Alert.alert('Child Login Card', content);
+    }
+  };
+
+  const handleCopyCredentials = (childData) => {
+    const cardData = childData || createdChildCard || childForm;
+    const text = `AlphaCare Login:\nUsername: ${cardData.username}\nPassword: ${cardData.password || cardData.temporaryPassword}`;
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text);
+      Alert.alert('Copied!', 'Child credentials copied to clipboard.');
+    } else {
+      Alert.alert('Child Credentials', text);
+    }
+  };
+
+
+  const handleParentConsentAction = async (actionType) => {
+    if (!selectedPendingConsent) return;
+    setConsentActionError('');
+    setConsentActionSuccess('');
+
+    if (actionType === 'APPROVE') {
+      if (!consentCheckA || !consentCheckB) {
+        setConsentActionError('Please review and check both privacy & oversight acknowledgments.');
+        return;
+      }
+      if (!consentVerificationCode || consentVerificationCode.trim().length !== 6) {
+        setConsentActionError('Please enter the 6-digit confirmation code sent to your email.');
+        return;
+      }
+    }
+
+    setIsSubmittingConsentAction(true);
+    try {
+      let token = await AsyncStorage.getItem('@alphacare_auth_token');
+      if (!token && typeof window !== 'undefined' && window.localStorage) {
+        token = window.localStorage.getItem('@alphacare_auth_token');
+      }
+      if (!token) {
+        const { data: { session } } = await supabase.auth.getSession();
+        token = session?.access_token;
+      }
+      const apiHost = getApiHost();
+      const res = await fetch(`${apiHost}/api/consent/parent/action`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          consentId: selectedPendingConsent.id,
+          action: actionType,
+          code: consentVerificationCode.trim()
+        })
+      });
+
+      const resJson = await res.json();
+      if (!res.ok) {
+        throw new Error(resJson.error || 'Failed to process request.');
+      }
+
+      setConsentActionSuccess(actionType === 'APPROVE' ? 'Child account approved and linked!' : 'Consent declined.');
+      setConsentVerificationCode('');
+      setConsentCheckA(false);
+      setConsentCheckB(false);
+      setTimeout(() => {
+        setSelectedPendingConsent(null);
+        setConsentActionSuccess('');
+        fetchPendingConsents();
+        fetchAllParentData();
+      }, 1500);
+    } catch (err) {
+      setConsentActionError(err.message || 'Operation failed.');
+    } finally {
+      setIsSubmittingConsentAction(false);
+    }
+  };
+
   // FEATURE 4A: Link Existing Child using their credentials
   const handleLinkExistingChild = async () => {
     setLinkError('');
@@ -644,11 +1363,18 @@ export const ParentDashboardScreen = ({ navigation }) => {
     setIsLinkingChild(true);
     try {
       const apiHost = getApiHost();
-      const parentEmail = currentUser?.email || 'shivanichirraboina@gmail.com';
+      const parentEmail = currentUser?.email || '';
+      const token = await getAuthToken();
+      if (!token) {
+        throw new Error('Parent session expired because another role signed in earlier. Please Sign out and log in via Parent Portal once.');
+      }
 
       const res = await fetch(`${apiHost}/api/parent/link-child`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           parentEmail,
           childIdentifier: identifier.trim(),
@@ -663,7 +1389,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
       }
 
       // Update local storage for this authenticated parent
-      const parentStorageKey = `@alphacare_parent_linked_${(parentEmail || 'shivanichirraboina@gmail.com').toLowerCase()}`;
+      const parentStorageKey = `@alphacare_parent_linked_${(parentEmail || 'guest').toLowerCase()}`;
       const storedListStr = await AsyncStorage.getItem(parentStorageKey);
       const curList = storedListStr ? JSON.parse(storedListStr) : [];
       if (!curList.some(p => p.email === data.child.email || p.name === data.child.name)) {
@@ -704,11 +1430,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
               { id: 'rec_1', title: '5-Minute Calm Evening Routine', category: 'Mindfulness', body: 'Gentle wind-down exercise before sleep.' }
             ],
             recordedActivities: [],
-            assignedCounselor: {
-              full_name: 'Dr. Veda Siddi',
-              qualification: 'Clinical Child Psychologist (RCI)',
-              specialization: 'Adolescent Mood & Behavioral Guidance'
-            }
+            assignedCounselor: null
           }
         ];
       });
@@ -732,105 +1454,99 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const handleAddChild = async () => {
     setCreateChildError('');
     setCreateChildSuccess('');
-    const { name, age, email, password, confirmPassword, relationship } = childForm;
+    const { name, dob, age, grade, language, gender, username, password, relationship, consentGuardian, consentData } = childForm;
+
     if (!name.trim()) {
       setCreateChildError('Please enter your child\'s full name.');
       return;
     }
-    if (!email.trim() || !password) {
-      setCreateChildError('Please enter a login username/email and a password.');
+    if (!dob) {
+      setCreateChildError('Please select your child\'s date of birth.');
       return;
     }
-    if (password.length < 6) {
+    if (age === null || age < 10 || age > 18) {
+      setCreateChildError('AlphaCare is designed for children and teens aged 10-18. For other ages, please contact support.');
+      return;
+    }
+    if (!username.trim() || username.trim().length < 3) {
+      setCreateChildError('Please choose a username with at least 3 characters.');
+      return;
+    }
+    if (!password || password.length < 6) {
       setCreateChildError('Password must be at least 6 characters.');
       return;
     }
-    if (password !== confirmPassword) {
-      setCreateChildError('Passwords do not match.');
+    if (!consentGuardian) {
+      setCreateChildError('Please confirm that you are the parent or legal guardian.');
+      return;
+    }
+    if (!consentData) {
+      setCreateChildError('Parental consent for wellness data processing is required.');
       return;
     }
 
     setIsCreatingChild(true);
     try {
       const apiHost = getApiHost();
-      const parentEmail = currentUser?.email || 'shivanichirraboina@gmail.com';
-      const childEmail = email.includes('@') ? email.trim().toLowerCase() : `${email.trim().toLowerCase()}@gmail.com`;
-      const childAgeNum = parseInt(age, 10) || 14;
+      const parentEmail = currentUser?.email || '';
+      const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
 
-      // 1. Register in backend
-      try {
-        await fetch(`${apiHost}/api/auth/register`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: name.trim(),
-            email: childEmail,
-            password,
-            role: 'child',
-            age: childAgeNum,
-            parentEmail
-          })
-        });
-      } catch (regErr) {
-        console.log('Backend child reg note:', regErr.message);
+      const parentToken = await getAuthToken();
+
+      const createRes = await fetch(`${apiHost}/api/children`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(parentToken ? { 'Authorization': `Bearer ${parentToken}` } : {})
+        },
+        body: JSON.stringify({
+          username: cleanUsername,
+          name: name.trim(),
+          age: Number(age) || 14,
+          password: password.trim(),
+          date_of_birth: dob,
+          grade: grade || '8th Grade',
+          preferred_language: language || 'en',
+          gender: gender || 'Prefer not to say',
+          relationship: relationship || 'Child'
+        })
+      });
+
+      const createData = await createRes.json();
+      if (!createRes.ok || !createData.success || !createData.child) {
+        throw new Error(createData.error || 'Failed to provision child account on server.');
       }
 
-      // 2. Link in backend
-      try {
-        await fetch(`${apiHost}/api/parent/link-child`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            parentEmail,
-            childIdentifier: childEmail,
-            password,
-            relationship: relationship || 'Daughter'
-          })
-        });
-      } catch (linkErr) {}
+      const newChild = createData.child;
+      const childEmail = `${cleanUsername}@child.alphacare.internal`;
 
-      let newChildUserId = `child_${Date.now()}`;
-
-      // 3. Insert into Supabase child_profiles
-      try {
-        await supabase
-          .from('child_profiles')
-          .insert({
-            user_id: newChildUserId,
-            parent_id: currentUser?.id || 'parent_user',
-            name: name.trim(),
-            age: childAgeNum
-          });
-      } catch (spErr) {}
-
-      // 4. Save locally per parent
+      // Save locally per parent cache
       const parentStorageKey = `@alphacare_parent_linked_${parentEmail.toLowerCase()}`;
       const storedListStr = await AsyncStorage.getItem(parentStorageKey);
       const curList = storedListStr ? JSON.parse(storedListStr) : [];
       curList.push({
-        user_id: newChildUserId,
+        user_id: newChild.id,
         name: name.trim(),
         email: childEmail,
-        age: childAgeNum,
-        relationship: relationship || 'Daughter',
+        username: cleanUsername,
+        age: Number(age) || 14,
+        grade: grade || '8th Grade',
+        relationship: relationship || 'Child',
         created_at: new Date().toISOString()
       });
       await AsyncStorage.setItem(parentStorageKey, JSON.stringify(curList));
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(parentStorageKey, JSON.stringify(curList));
-        window.localStorage.removeItem('@alphacare_saved_profiles_list');
-      }
 
       // Optimistic UI update: immediately add child into dashboard state
       setChildren(prev => [
         ...prev,
         {
-          user_id: newChildUserId,
+          user_id: newChild.id,
           name: name.trim(),
           email: childEmail,
-          age: childAgeNum,
-          grade: '9th Grade',
-          relationship: relationship || 'Daughter',
+          username: cleanUsername,
+          age: Number(age) || 14,
+          grade: grade || '8th Grade',
+          relationship: relationship || 'Child',
           created_at: new Date().toISOString(),
           latestAssessment: null,
           moodHistory: [],
@@ -840,23 +1556,20 @@ export const ParentDashboardScreen = ({ navigation }) => {
             { id: 'rec_1', title: '5-Minute Calm Evening Routine', category: 'Mindfulness', body: 'Gentle wind-down exercise before sleep.' }
           ],
           recordedActivities: [],
-          assignedCounselor: {
-            full_name: 'Dr. Veda Siddi',
-            qualification: 'Clinical Child Psychologist (RCI)',
-            specialization: 'Adolescent Mood & Behavioral Guidance'
-          }
+          assignedCounselor: null
         }
       ]);
 
-      setCreateChildSuccess(`✓ Successfully created and linked ${name.trim()}!`);
-
-      setChildForm({ name: '', age: '14', email: '', password: '', confirmPassword: '', relationship: 'Daughter' });
-      setTimeout(() => {
-        setIsAddChildModalVisible(false);
-        setCreateChildSuccess('');
-        setCreateChildError('');
-        fetchDashboardData();
-      }, 700);
+      setCreatedChildCard({
+        id: newChild.id,
+        name: name.trim(),
+        username: cleanUsername,
+        password: password.trim() || newChild.temporaryPassword,
+        age: Number(age) || 14,
+        grade: grade || '8th Grade'
+      });
+      setAddChildStep(4);
+      fetchDashboardData();
     } catch (err) {
       setCreateChildError(err.message || 'Could not create child profile.');
     } finally {
@@ -873,8 +1586,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const fetchChildRecoveryProgress = async (childId) => {
     setIsLoadingRecovery(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      const token = await getAuthToken();
       const apiHost = getApiHost();
 
       const res = await fetch(`${apiHost}/api/progress/recovery?child_id=${childId}`, {
@@ -938,7 +1650,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
   };
 
   const handleLogout = async () => {
-    await clearUserAuthSession();
+    await clearUserAuthSession(navigation);
     navigation.replace('RoleSelection');
   };
 
@@ -976,18 +1688,30 @@ export const ParentDashboardScreen = ({ navigation }) => {
   return (
     <View style={styles.container}>
       {/* ================= TOP APP BAR ================= */}
-      <View style={styles.topBar}>
-        <View style={styles.brandGroup}>
-          <View style={styles.brandBadge}>
-            <Text style={styles.brandBadgeText}>👨‍👩‍👧</Text>
+      <View style={[styles.topBar, !isDesktop && styles.topBarMobile]}>
+        <View style={[styles.topBarBrandRow, !isDesktop && styles.topBarBrandRowMobile]}>
+          <View style={styles.brandGroup}>
+            <View style={styles.brandBadge}>
+              <Text style={styles.brandBadgeText}>👨‍👩‍👧</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.brandTitle} numberOfLines={1}>{t('parentDashboard.guardianTitle', 'AlphaCare Guardian')}</Text>
+              <Text style={styles.brandSubtitle} numberOfLines={1}>{t('parentDashboard.clinicalPortal', 'Parent & Family Wellbeing Oversight')}</Text>
+            </View>
           </View>
-          <View>
-            <Text style={styles.brandTitle}>AlphaCare Guardian</Text>
-            <Text style={styles.brandSubtitle}>Parent & Family Wellbeing Oversight</Text>
-          </View>
+
+          {!isDesktop && (
+            <View style={styles.topMobileCompactControls}>
+              <LanguageDropdown variant="compact" />
+              <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+                <Text style={styles.logoutText}>{t('common.signOut', 'Sign Out')}</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
-        <View style={styles.topRightActions}>
+        <View style={[styles.topRightActions, !isDesktop && styles.topRightActionsMobile]}>
+          {isDesktop && <LanguageDropdown variant="compact" />}
           <TouchableOpacity
             style={[styles.topActionBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
             onPress={() => {
@@ -996,7 +1720,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
             }}
           >
             <Text style={{ fontSize: 13 }}>🛡️</Text>
-            <Text style={{ color: '#15803D', fontWeight: '800', fontSize: 12 }}>Consent & Privacy</Text>
+            <Text style={{ color: '#15803D', fontWeight: '800', fontSize: 12 }}>{t('consentModal.title', 'Consent & Privacy')}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -1008,7 +1732,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
           >
             <Text style={{ fontSize: 13 }}>🔔</Text>
             <Text style={{ color: '#6D28D9', fontWeight: '800', fontSize: 12 }}>
-              Alerts{unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
+              {t('common.notifications', 'Alerts')}{unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
             </Text>
           </TouchableOpacity>
 
@@ -1019,37 +1743,40 @@ export const ParentDashboardScreen = ({ navigation }) => {
                 setSelectedChildForSafety(children[0]);
                 setIsSafetyModalVisible(true);
               } else {
-                Alert.alert('Notice', 'No linked child profiles found.');
+                Alert.alert(t('common.notice', 'Notice'), t('parentDashboard.noLinkedChildren', 'No linked child profiles found.'));
               }
             }}
           >
             <Text style={{ fontSize: 13 }}>🚨</Text>
-            <Text style={{ color: '#991B1B', fontWeight: '800', fontSize: 12 }}>Report Incident</Text>
+            <Text style={{ color: '#991B1B', fontWeight: '800', fontSize: 12 }}>{t('parentDashboard.reportIncident', 'Report Incident')}</Text>
           </TouchableOpacity>
 
-          <View style={styles.userGreeting}>
-            <Text style={styles.greetingSub}>Welcome,</Text>
-            <Text style={styles.greetingName}>{parentDisplayName || currentUser?.name || 'Shivani Chirraboina'}</Text>
+          <View style={[styles.userGreeting, !isDesktop && styles.userGreetingMobile]}>
+            <Text style={styles.greetingSub}>{t('parentDashboard.welcome', 'Welcome,')} </Text>
+            <Text style={styles.greetingName} numberOfLines={1}>{parentDisplayName || currentUser?.name || 'Parent'}</Text>
           </View>
 
-          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
-            <Text style={styles.logoutText}>Sign Out</Text>
-          </TouchableOpacity>
+          {isDesktop && (
+            <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+              <Text style={styles.logoutText}>{t('common.signOut', 'Sign Out')}</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
       {/* ================= MAIN BODY LAYOUT ================= */}
-      <View style={styles.bodyLayout}>
+      <View style={[styles.bodyLayout, !isDesktop && styles.bodyLayoutMobile]}>
         {/* SIDEBAR NAVIGATION */}
         <View style={[styles.navBar, !isDesktop && styles.navBarMobile]}>
           <ScrollView horizontal={!isDesktop} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.navScroll}>
             {[
-              { id: 'overview', label: 'Family Overview', icon: '📊' },
-              { id: 'children', label: `My Children (${totalChildrenCount})`, icon: '👧' },
-              { id: 'mood_trends', label: 'Mood & Trends', icon: '📈' },
-              { id: 'safety_reports', label: `Safety Reports (${safetyReports.length})`, icon: '🛡️' },
-              { id: 'appointments', label: `Appointments (${appointments.length})`, icon: '📅' },
-              { id: 'recommendations', label: 'Prescribed Routines', icon: '✨' }
+              { id: 'overview', label: t('parentDashboard.tabOverview', 'Family Overview'), icon: '📊' },
+              { id: 'children', label: `${t('parentDashboard.tabChildren', 'My Children')} (${totalChildrenCount})`, icon: '👧' },
+              { id: 'mood_trends', label: t('parentDashboard.tabMoodTrends', 'Mood & Trends'), icon: '📈' },
+              { id: 'safety_reports', label: `${t('parentDashboard.tabSafetyReports', 'Safety Reports')} (${safetyReports.length})`, icon: '🛡️' },
+              { id: 'appointments', label: `${t('parentDashboard.tabAppointments', 'Appointments')} (${appointments.length})`, icon: '📅' },
+              { id: 'recommendations', label: t('parentDashboard.tabRecommendations', 'Prescribed Routines'), icon: '✨' },
+              { id: 'subscription', label: 'Membership & Plans (M12)', icon: '💎' }
             ].map(tab => (
               <TouchableOpacity
                 key={tab.id}
@@ -1066,65 +1793,134 @@ export const ParentDashboardScreen = ({ navigation }) => {
         </View>
 
         {/* CONTENT AREA */}
-        <ScrollView style={styles.contentScroll} contentContainerStyle={styles.contentContainer}>
+        <ScrollView style={styles.contentScroll} contentContainerStyle={[styles.contentContainer, !isDesktop && styles.contentContainerMobile]}>
           {isLoading ? (
             <View style={styles.loadingBox}>
               <ActivityIndicator size="large" color="#7C3AED" />
-              <Text style={styles.loadingText}>Syncing family wellbeing telemetry...</Text>
+              <Text style={styles.loadingText}>{t('common.loading', 'Syncing family wellbeing telemetry...')}</Text>
             </View>
           ) : (
             <>
+              {/* Back to Overview Breadcrumb */}
+              {activeTab !== 'overview' && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginBottom: 16,
+                    alignSelf: 'flex-start',
+                    backgroundColor: '#EDE9FE',
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                  }}
+                  onPress={() => setActiveTab('overview')}
+                  activeOpacity={0.7}
+                >
+                  <Text style={{ fontSize: 13, color: '#6D28D9', fontWeight: '800' }}>
+                    ← {t('parentDashboard.tabOverview', 'Family Overview')}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
               {/* ================= TAB 1: OVERVIEW ================= */}
               {activeTab === 'overview' && (
                 <View style={styles.viewSection}>
                   {/* HERO BANNER */}
-                  <View style={styles.heroCard}>
+                  <View style={[styles.heroCard, !isDesktop && styles.heroCardMobile]}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.heroTitle}>Family Emotional Wellbeing Snapshot</Text>
+                      <Text style={styles.heroTitle}>{t('parentDashboard.tabOverview', 'Family Emotional Wellbeing Snapshot')}</Text>
                       <Text style={styles.heroSubtitle}>
-                        Track live stress analytics, review confidential mood trends, and coordinate proactive support with certified school counselors.
+                        {t('parentDashboard.clinicalPortal', 'Track live stress analytics, review confidential mood trends, and coordinate proactive support.')}
                       </Text>
                     </View>
                     <TouchableOpacity
                       style={styles.heroAddBtn}
                       onPress={() => setIsAddChildModalVisible(true)}
                     >
-                      <Text style={styles.heroAddBtnText}>+ Link New Child</Text>
+                      <Text style={styles.heroAddBtnText}>+ {t('parentDashboard.tabChildren', 'Link New Child')}</Text>
                     </TouchableOpacity>
                   </View>
 
                   {/* METRICS GRID */}
                   <View style={styles.metricsGrid}>
                     <View style={[styles.metricCard, { borderLeftColor: '#7C3AED' }]}>
-                      <Text style={styles.metricLabel}>Monitored Children</Text>
+                      <Text style={styles.metricLabel}>{t('parentDashboard.tabChildren', 'Monitored Children')}</Text>
                       <Text style={styles.metricValue}>{totalChildrenCount}</Text>
-                      <Text style={styles.metricNote}>Active profiles linked</Text>
+                      <Text style={styles.metricNote}>{t('common.status', 'Active profiles linked')}</Text>
                     </View>
 
                     <View style={[styles.metricCard, { borderLeftColor: '#10B981' }]}>
-                      <Text style={styles.metricLabel}>Wellbeing Stability</Text>
+                      <Text style={styles.metricLabel}>{t('dashboard.myWellnessProgressTitle', 'Wellbeing Stability')}</Text>
                       <Text style={[styles.metricValue, { color: '#059669' }]}>
                         {totalChildrenCount > 0 ? `${avgStabilityRate}%` : '—'}
                       </Text>
                       <Text style={styles.metricNote}>
-                        {totalChildrenCount > 0 ? 'Low risk baseline score' : 'Awaiting linked profiles'}
+                        {totalChildrenCount > 0 ? t('dashboard.smartInsights', 'Low risk baseline score') : t('common.loading', 'Awaiting linked profiles')}
                       </Text>
                     </View>
 
                     <View style={[styles.metricCard, { borderLeftColor: highRiskCount > 0 ? '#EF4444' : '#64748B' }]}>
-                      <Text style={styles.metricLabel}>Elevated Risk Alerts</Text>
+                      <Text style={styles.metricLabel}>{t('common.notifications', 'Elevated Risk Alerts')}</Text>
                       <Text style={[styles.metricValue, { color: highRiskCount > 0 ? '#DC2626' : '#1E293B' }]}>
                         {highRiskCount}
                       </Text>
-                      <Text style={styles.metricNote}>{highRiskCount > 0 ? 'Action recommended' : 'All stabilized'}</Text>
+                      <Text style={styles.metricNote}>{highRiskCount > 0 ? t('common.actions', 'Action recommended') : t('common.done', 'All stabilized')}</Text>
                     </View>
 
                     <View style={[styles.metricCard, { borderLeftColor: '#3B82F6' }]}>
-                      <Text style={styles.metricLabel}>Scheduled Sessions</Text>
+                      <Text style={styles.metricLabel}>{t('parentDashboard.tabAppointments', 'Scheduled Sessions')}</Text>
                       <Text style={styles.metricValue}>{pendingAptsCount}</Text>
-                      <Text style={styles.metricNote}>Counselor consultations</Text>
+                      <Text style={styles.metricNote}>{t('counselorChat.counselors', 'Counselor consultations')}</Text>
                     </View>
                   </View>
+
+                  {/* LINKED CHILD SHARED WELLNESS REPORTS */}
+                  {sharedWellnessReports.length > 0 && (
+                    <View style={[styles.safetySection, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE' }]}>
+                      <View style={styles.sectionHeaderRow}>
+                        <View>
+                          <Text style={[styles.sectionHeaderTitle, { color: '#4C1D95' }]}>📊 Shared Child Wellness Reports</Text>
+                          <Text style={[styles.sectionHeaderSub, { color: '#6D28D9' }]}>Direct emotional wellbeing check-ins shared by your linked child</Text>
+                        </View>
+                      </View>
+                      {sharedWellnessReports.slice(0, 3).map((wRep, idx) => {
+                        const matchedChild = children.find((c) => String(c.user_id) === String(wRep.childId));
+                        return (
+                          <View key={wRep.id || idx} style={[styles.safetyCard, { borderColor: '#C4B5FD' }]}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                              <Text style={styles.safetyChildName}>
+                                {wRep.childName} • {wRep.riskLevel} {wRep.score !== null && wRep.score !== undefined ? `(${wRep.score}/100)` : ''}
+                              </Text>
+                              {matchedChild && (
+                                <TouchableOpacity
+                                  style={[styles.smallBtn, { backgroundColor: '#7C3AED', borderColor: '#7C3AED' }]}
+                                  onPress={() => {
+                                    setSelectedChildForReport(matchedChild);
+                                    setIsReportModalVisible(true);
+                                  }}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>View Full Report →</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                            {wRep.dominantMood ? (
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B21B6', marginTop: 4 }}>
+                                Dominant State: {wRep.dominantMood}
+                              </Text>
+                            ) : null}
+                            {wRep.situationDiagnosis ? (
+                              <Text style={styles.safetyDesc}>{wRep.situationDiagnosis}</Text>
+                            ) : null}
+                            <Text style={styles.safetyMeta}>
+                              Shared on {new Date(wRep.timestamp || wRep.created_at || Date.now()).toLocaleDateString()}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
 
                   {/* RECENT SUBMITTED SAFETY REPORTS BANNER */}
                   {safetyReports.length > 0 && (
@@ -1132,7 +1928,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                       <View style={styles.sectionHeaderRow}>
                         <View>
                           <Text style={styles.sectionHeaderTitle}>🛡️ Logged Safety & Bullying Incidents</Text>
-                          <Text style={styles.sectionHeaderSub}>Confidential reports securely forwarded to clinical staff</Text>
+                          <Text style={styles.sectionHeaderSub}>{t('parentDashboard.confidentialReports', 'Confidential reports securely forwarded to clinical staff')}</Text>
                         </View>
                         <TouchableOpacity
                           style={[styles.smallBtn, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}
@@ -1182,7 +1978,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                           </Text>
 
                           <View style={styles.factorsBox}>
-                            <Text style={styles.factorsTitle}>Contributing Drivers:</Text>
+                            <Text style={styles.factorsTitle}>{t('parentDashboard.contributingDrivers', 'Contributing Drivers:')}</Text>
                             {(alert.contributing_factors || []).map((f, i) => (
                               <Text key={i} style={styles.factorItem}>• {f}</Text>
                             ))}
@@ -1213,7 +2009,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                   <View style={styles.caseloadSection}>
                     <View style={styles.sectionHeaderRow}>
                       <View>
-                        <Text style={styles.sectionHeaderTitle}>Children Wellness Caseload</Text>
+                        <Text style={styles.sectionHeaderTitle}>{t('parentDashboard.caseloadTitle', 'Children Wellness Caseload')}</Text>
                         <Text style={styles.sectionHeaderSub}>Real-time psychological indicators & routine tracking</Text>
                       </View>
                       <TouchableOpacity
@@ -1227,7 +2023,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                     {children.length === 0 ? (
                       <View style={[styles.emptyCard, { paddingVertical: 32, alignItems: 'center' }]}>
                         <Text style={{ fontSize: 32, marginBottom: 8 }}>🔒</Text>
-                        <Text style={styles.emptyTitle}>No Child Profiles Linked Yet</Text>
+                        <Text style={styles.emptyTitle}>{t('parentDashboard.noProfilesLinked', 'No Child Profiles Linked Yet')}</Text>
                         <Text style={[styles.emptySub, { maxWidth: 500, textAlign: 'center' }]}>
                           For student privacy and security, child wellness data is isolated. Please click below to link your child's account using their registered username and password.
                         </Text>
@@ -1250,7 +2046,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeaderRow}>
                     <View>
-                      <Text style={styles.sectionHeaderTitle}>Linked Children Profiles</Text>
+                      <Text style={styles.sectionHeaderTitle}>{t('parentDashboard.linkedProfilesTitle', 'Linked Children Profiles')}</Text>
                       <Text style={styles.sectionHeaderSub}>Detailed overview, assessment telemetry, and credentials control</Text>
                     </View>
                     <TouchableOpacity
@@ -1260,6 +2056,93 @@ export const ParentDashboardScreen = ({ navigation }) => {
                       <Text style={styles.primaryActionText}>+ Link New Child</Text>
                     </TouchableOpacity>
                   </View>
+
+                  
+                  {/* PENDING CHILD APPROVALS SECTION */}
+                  {pendingConsents && pendingConsents.length > 0 ? (
+                    <View style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 16,
+                      borderWidth: 1.5,
+                      borderColor: '#DDD6FE',
+                      padding: 20,
+                      marginBottom: 20,
+                      shadowColor: '#7C3AED',
+                      shadowOffset: { width: 0, height: 4 },
+                      shadowOpacity: 0.08,
+                      shadowRadius: 12,
+                      elevation: 3
+                    }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#EDE9FE', justifyContent: 'center', alignItems: 'center' }}>
+                            <Text style={{ fontSize: 20 }}>🛡️</Text>
+                          </View>
+                          <View>
+                            <Text style={{ fontSize: 16, fontWeight: '800', color: '#1E293B' }}>
+                              Child Account Approvals ({pendingConsents.length})
+                            </Text>
+                            <Text style={{ fontSize: 12, color: '#64748B' }}>
+                              Review and approve self-registered child accounts requiring parental authorization
+                            </Text>
+                          </View>
+                        </View>
+                        <TouchableOpacity
+                          onPress={fetchPendingConsents}
+                          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F5F3FF' }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#7C3AED' }}>↻ Refresh</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {pendingConsents.map((item) => (
+                        <View
+                          key={item.id}
+                          style={{
+                            backgroundColor: '#F8F9FE',
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            padding: 16,
+                            marginTop: 10
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                            <View>
+                              <Text style={{ fontSize: 15, fontWeight: '700', color: '#0F172A' }}>
+                                {item.child_name || item.child?.name || 'Child'}
+                              </Text>
+                              <Text style={{ fontSize: 13, color: '#64748B', marginTop: 2 }}>
+                                Age: <Text style={{ fontWeight: '700', color: '#0F172A' }}>{item.child?.age || '10–18'}</Text>
+                                {item.child?.date_of_birth ? ` • DOB: ${item.child.date_of_birth}` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 2 }}>
+                                Requested on {new Date(item.created_at).toLocaleDateString()}
+                              </Text>
+                            </View>
+
+                            <TouchableOpacity
+                              onPress={() => {
+                                setSelectedPendingConsent(item);
+                                setConsentVerificationCode('');
+                                setConsentCheckA(false);
+                                setConsentCheckB(false);
+                                setConsentActionError('');
+                              }}
+                              style={{
+                                backgroundColor: '#7C3AED',
+                                paddingHorizontal: 16,
+                                paddingVertical: 8,
+                                borderRadius: 10
+                              }}
+                            >
+                              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Review & Approve</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
 
                   {/* SEARCH & RISK FILTER BAR */}
                   <View style={styles.filterBar}>
@@ -1286,7 +2169,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
 
                   {filteredChildren.length === 0 ? (
                     <View style={styles.emptyCard}>
-                      <Text style={styles.emptyTitle}>No matching child profiles found</Text>
+                      <Text style={styles.emptyTitle}>{t('parentDashboard.noMatchingProfiles', 'No matching child profiles found')}</Text>
                       <Text style={styles.emptySub}>Adjust your search query or add a new child profile to monitor.</Text>
                     </View>
                   ) : (
@@ -1305,39 +2188,49 @@ export const ParentDashboardScreen = ({ navigation }) => {
                     </View>
                   </View>
 
-                  {children.map(child => (
-                    <View key={child.user_id} style={styles.trendOverviewCard}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                          <View style={styles.avatarHolder}><Text style={{ fontSize: 20 }}>👧</Text></View>
-                          <View>
-                            <Text style={{ fontSize: 16, fontWeight: '800', color: '#1E293B' }}>{child.name}</Text>
-                            <Text style={{ fontSize: 12, color: '#64748B' }}>Age {child.age || 14} • {child.grade || 'Student'}</Text>
+                  {children.length === 0 ? (
+                    <View style={[styles.emptyCard, { paddingVertical: 36, alignItems: 'center' }]}>
+                      <Text style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>📈</Text>
+                      <Text style={styles.emptyTitle}>{t('parentDashboard.noMoodTrends', 'No mood trends available yet')}</Text>
+                      <Text style={[styles.emptySub, { maxWidth: 440, textAlign: 'center' }]}>
+                        Connect your child's account to review longitudinal emotional trends and check-in history.
+                      </Text>
+                    </View>
+                  ) : (
+                    children.map(child => (
+                      <View key={child.user_id} style={styles.trendOverviewCard}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <View style={styles.avatarHolder}><Text style={{ fontSize: 20 }}>👧</Text></View>
+                            <View>
+                              <Text style={{ fontSize: 16, fontWeight: '800', color: '#1E293B' }}>{child.name}</Text>
+                              <Text style={{ fontSize: 12, color: '#64748B' }}>Age {child.age || 14} • {child.grade || 'Student'}</Text>
+                            </View>
+                          </View>
+                          <View style={[styles.riskBadgePill, { backgroundColor: getRiskColor(child.latestAssessment?.stress_level).bg, borderColor: getRiskColor(child.latestAssessment?.stress_level).border }]}>
+                            <Text style={[styles.riskBadgeText, { color: getRiskColor(child.latestAssessment?.stress_level).text }]}>
+                              {getRiskColor(child.latestAssessment?.stress_level).label}
+                            </Text>
                           </View>
                         </View>
-                        <View style={[styles.riskBadgePill, { backgroundColor: getRiskColor(child.latestAssessment?.stress_level).bg, borderColor: getRiskColor(child.latestAssessment?.stress_level).border }]}>
-                          <Text style={[styles.riskBadgeText, { color: getRiskColor(child.latestAssessment?.stress_level).text }]}>
-                            {getRiskColor(child.latestAssessment?.stress_level).label}
-                          </Text>
+
+                        <TrendLine
+                          trend={child.journalTrend?.trend || 'stable'}
+                          valueText={child.journalTrend?.trendText || 'No Journal Check-ins Yet'}
+                          subtitle={child.journalTrend?.subtitle || 'Calculated from shared check-in & mood telemetry'}
+                        />
+
+                        <View style={{ marginTop: 16 }}>
+                          <BarChart
+                            title="7-Day Emotional Reflection History"
+                            data={child.moodHistory}
+                            barColor="#8B5CF6"
+                            height={120}
+                          />
                         </View>
                       </View>
-
-                      <TrendLine
-                        trend={child.journalTrend?.trend || 'improving'}
-                        valueText={child.journalTrend?.trendText || 'Emotionally Balanced'}
-                        subtitle="Calculated from journal NLP sentiment telemetry"
-                      />
-
-                      <View style={{ marginTop: 16 }}>
-                        <BarChart
-                          title="7-Day Emotional Reflection History"
-                          data={child.moodHistory}
-                          barColor="#8B5CF6"
-                          height={120}
-                        />
-                      </View>
-                    </View>
-                  ))}
+                    ))
+                  )}
                 </View>
               )}
 
@@ -1363,7 +2256,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                   {safetyReports.length === 0 ? (
                     <View style={styles.emptyCard}>
                       <Text style={{ fontSize: 32, marginBottom: 8 }}>🛡️</Text>
-                      <Text style={styles.emptyTitle}>No incident reports on record</Text>
+                      <Text style={styles.emptyTitle}>{t('parentDashboard.noIncidents', 'No incident reports on record')}</Text>
                       <Text style={styles.emptySub}>
                         If your child experiences bullying, harassment, or emotional safety concerns, you can confidentially submit a report anytime.
                       </Text>
@@ -1409,7 +2302,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                   {appointments.length === 0 ? (
                     <View style={styles.emptyCard}>
                       <Text style={{ fontSize: 32, marginBottom: 8 }}>📅</Text>
-                      <Text style={styles.emptyTitle}>No appointments scheduled</Text>
+                      <Text style={styles.emptyTitle}>{t('parentDashboard.noAppointments', 'No appointments scheduled')}</Text>
                       <Text style={styles.emptySub}>Book a check-in with the assigned school counselor whenever your child needs extra guidance.</Text>
                     </View>
                   ) : (
@@ -1443,25 +2336,234 @@ export const ParentDashboardScreen = ({ navigation }) => {
                     </View>
                   </View>
 
-                  {children.map(child => (
-                    <View key={child.user_id} style={styles.routineChildBlock}>
-                      <Text style={styles.routineChildTitle}>👦 For {child.name}</Text>
-                      {(child.recommendations || []).map(r => (
-                        <View key={r.id} style={styles.recItemCard}>
-                          <View style={styles.recIconHolder}><Text style={{ fontSize: 18 }}>✨</Text></View>
-                          <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <Text style={styles.recTitle}>{r.title}</Text>
-                              <View style={styles.recCategoryBadge}>
-                                <Text style={styles.recCategoryText}>{r.category || 'Mindfulness'}</Text>
-                              </View>
-                            </View>
-                            <Text style={styles.recBody}>{r.body}</Text>
-                          </View>
-                        </View>
-                      ))}
+                  {children.length === 0 ? (
+                    <View style={[styles.emptyCard, { paddingVertical: 36, alignItems: 'center' }]}>
+                      <Text style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>✨</Text>
+                      <Text style={styles.emptyTitle}>{t('parentDashboard.noRoutines', 'No prescribed routines available')}</Text>
+                      <Text style={[styles.emptySub, { maxWidth: 440, textAlign: 'center' }]}>
+                        Routines and wellbeing exercises assigned by school counselors will appear here once linked.
+                      </Text>
                     </View>
-                  ))}
+                  ) : (
+                    children.map(child => {
+                      const recs = child.recommendations || [];
+                      return (
+                        <View key={child.user_id} style={styles.routineChildBlock}>
+                          <Text style={styles.routineChildTitle}>👦 For {child.name}</Text>
+                          {recs.length === 0 ? (
+                            <View style={[styles.emptyCard, { marginVertical: 8, backgroundColor: '#FAF5FF', borderColor: '#EDE9FE', alignItems: 'center' }]}>
+                              <Text style={[styles.emptyTitle, { fontSize: 14 }]}>No active routines assigned yet</Text>
+                              <Text style={styles.emptySub}>Your counselor hasn't prescribed any specific routines for {child.name} yet.</Text>
+                            </View>
+                          ) : (
+                            recs.map(r => (
+                              <View key={r.id} style={styles.recItemCard}>
+                                <View style={styles.recIconHolder}><Text style={{ fontSize: 18 }}>✨</Text></View>
+                                <View style={{ flex: 1 }}>
+                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <Text style={styles.recTitle}>{r.title}</Text>
+                                    <View style={styles.recCategoryBadge}>
+                                      <Text style={styles.recCategoryText}>{r.category || 'Mindfulness'}</Text>
+                                    </View>
+                                  </View>
+                                  <Text style={styles.recBody}>{r.body}</Text>
+                                </View>
+                              </View>
+                            ))
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              )}
+              {/* ================= TAB 7: MEMBERSHIP & PAYMENT (M12) ================= */}
+              {activeTab === 'subscription' && (
+                <View style={styles.viewSection}>
+                  <View style={styles.sectionHeaderRow}>
+                    <View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={styles.sectionHeaderTitle}>{t('payment.plansTitle', 'Membership & Care Plans (M12)')}</Text>
+                        <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: '#FDE68A' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#B45309' }}>{t('payment.testModeBadge', 'TEST MODE (Razorpay Sandbox)')}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.sectionHeaderSub}>{t('payment.plansSubtitle', "Choose the best plan for your family's emotional wellness journey.")}</Text>
+                    </View>
+                    <View style={{ backgroundColor: currentSubscription.plan_id === 'plan_premium' ? '#DCFCE7' : '#F1F5F9', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, borderWidth: 1, borderColor: currentSubscription.plan_id === 'plan_premium' ? '#86EFAC' : '#E2E8F0' }}>
+                      <Text style={{ color: currentSubscription.plan_id === 'plan_premium' ? '#166534' : '#64748B', fontWeight: '800', fontSize: 12 }}>
+                        ● {currentSubscription.plan_id === 'plan_premium' ? t('payment.premiumCurrentBadge', 'Active Premium Plan') : t('payment.freeCurrentBadge', 'Active Free Plan')}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Plan Cards Row */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 16, marginVertical: 14 }}>
+                    {/* Free Plan */}
+                    <View style={{
+                      flex: 1,
+                      minWidth: 260,
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 18,
+                      padding: 20,
+                      borderWidth: 1.5,
+                      borderColor: currentSubscription.plan_id === 'plan_free' ? '#7C3AED' : '#E2E8F0',
+                      shadowColor: '#000',
+                      shadowOpacity: 0.04,
+                      shadowRadius: 8,
+                    }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>{t('payment.freePlanTitle', 'Free Starter Plan')}</Text>
+                        {currentSubscription.plan_id === 'plan_free' && (
+                          <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                            <Text style={{ color: '#7C3AED', fontSize: 10, fontWeight: '800' }}>{t('payment.currentPlan', 'CURRENT PLAN')}</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={{ fontSize: 26, fontWeight: '900', color: '#1E293B', marginVertical: 6 }}>{t('payment.freePlanPrice', '₹0 / month')}</Text>
+                      <Text style={{ fontSize: 12.5, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>{t('payment.freePlanDesc', 'Essential tools for daily check-ins, core stress busters, and basic mood logs.')}</Text>
+
+                      <View style={{ gap: 8, marginBottom: 16 }}>
+                        <Text style={{ fontSize: 12, color: '#334155', fontWeight: '600' }}>✓ {t('payment.freeFeature1', 'Daily child check-ins & basic mood tracking')}</Text>
+                        <Text style={{ fontSize: 12, color: '#334155', fontWeight: '600' }}>✓ {t('payment.freeFeature2', '3 core stress buster games')}</Text>
+                        <Text style={{ fontSize: 12, color: '#334155', fontWeight: '600' }}>✓ {t('payment.freeFeature3', 'Basic parent dashboard overview')}</Text>
+                      </View>
+
+                      <View style={{ backgroundColor: '#F1F5F9', paddingVertical: 10, borderRadius: 10, alignItems: 'center' }}>
+                        <Text style={{ color: '#64748B', fontWeight: '700', fontSize: 13 }}>
+                          {currentSubscription.plan_id === 'plan_free' ? t('payment.currentPlan', 'Active Tier') : 'Free Tier'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Premium Plan */}
+                    <View style={{
+                      flex: 1,
+                      minWidth: 260,
+                      backgroundColor: '#FAF5FF',
+                      borderRadius: 18,
+                      padding: 20,
+                      borderWidth: 2,
+                      borderColor: '#8B5CF6',
+                      shadowColor: '#7C3AED',
+                      shadowOpacity: 0.1,
+                      shadowRadius: 12,
+                    }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: '#7C3AED', textTransform: 'uppercase' }}>{t('payment.premiumPlanTitle', 'AlphaCare Family Premium')}</Text>
+                        {currentSubscription.plan_id === 'plan_premium' && (
+                          <View style={{ backgroundColor: '#7C3AED', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                            <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>{t('payment.activeSubscription', 'ACTIVE PLAN')}</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={{ fontSize: 26, fontWeight: '900', color: '#1E293B', marginVertical: 6 }}>{t('payment.premiumPlanPrice', '₹499 / month')}</Text>
+                      <Text style={{ fontSize: 12.5, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>{t('payment.premiumPlanDesc', 'Complete clinical wellbeing suite with deep analytics, unlimited games, and counselor access.')}</Text>
+
+                      <View style={{ gap: 8, marginBottom: 16 }}>
+                        <Text style={{ fontSize: 12, color: '#581C87', fontWeight: '700' }}>✓ {t('payment.premiumFeature1', 'All Free tier features included')}</Text>
+                        <Text style={{ fontSize: 12, color: '#581C87', fontWeight: '700' }}>✓ {t('payment.premiumFeature2', 'Advanced AI clinical stress prediction & early warnings')}</Text>
+                        <Text style={{ fontSize: 12, color: '#581C87', fontWeight: '700' }}>✓ {t('payment.premiumFeature3', 'Direct 1-on-1 child counselor chat & appointments')}</Text>
+                        <Text style={{ fontSize: 12, color: '#581C87', fontWeight: '700' }}>✓ {t('payment.premiumFeature4', 'All 3D stress busters & guided sound meditations')}</Text>
+                        <Text style={{ fontSize: 12, color: '#581C87', fontWeight: '700' }}>✓ {t('payment.premiumFeature5', 'Comprehensive weekly & monthly PDF reports')}</Text>
+                      </View>
+
+                      {currentSubscription.plan_id === 'plan_premium' ? (
+                        <View style={{ gap: 8 }}>
+                          <View style={{ backgroundColor: '#DCFCE7', paddingVertical: 10, borderRadius: 10, alignItems: 'center' }}>
+                            <Text style={{ color: '#166534', fontWeight: '800', fontSize: 13 }}>✓ {t('payment.premiumCurrentBadge', 'Active Premium Plan')}</Text>
+                          </View>
+                          <TouchableOpacity
+                            style={{ backgroundColor: '#FEE2E2', paddingVertical: 8, borderRadius: 10, alignItems: 'center', borderWidth: 1, borderColor: '#FCA5A5' }}
+                            onPress={handleCancelSubscription}
+                            disabled={isCancellingSubscription}
+                          >
+                            <Text style={{ color: '#991B1B', fontWeight: '700', fontSize: 12 }}>
+                              {isCancellingSubscription ? t('common.loading', 'Loading...') : t('payment.cancelSubscription', 'Cancel Subscription')}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <TouchableOpacity
+                          style={{ backgroundColor: '#7C3AED', paddingVertical: 12, borderRadius: 10, alignItems: 'center', shadowColor: '#7C3AED', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.3, shadowRadius: 6 }}
+                          onPress={handleUpgradeToPremium}
+                          disabled={isProcessingPayment}
+                        >
+                          {isProcessingPayment ? (
+                            <ActivityIndicator color="#FFFFFF" size="small" />
+                          ) : (
+                            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                              💎 {t('payment.upgradeNow', 'Upgrade to Premium')}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+
+                  {/* Payment Receipts & Invoice History */}
+                  <View style={[styles.cardBox, { marginTop: 16 }]}>
+                    <Text style={styles.cardBoxTitle}>🧾 {t('payment.paymentHistory', 'Payment History')}</Text>
+                    <Text style={styles.cardBoxSubtitle}>{t('payment.testCardNotice', 'Test payments enabled. Use Razorpay test card / UPI without real charges.')}</Text>
+
+                    <View style={{ marginTop: 10 }}>
+                      {paymentHistory.length === 0 ? (
+                        <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 28, marginBottom: 6 }}>💳</Text>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#64748B' }}>
+                            {t('payment.noPayments', 'No past payments found.')}
+                          </Text>
+                        </View>
+                      ) : (
+                        paymentHistory.map(inv => (
+                          <View key={inv.id} style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            paddingVertical: 12,
+                            borderBottomWidth: 1,
+                            borderBottomColor: '#F1F5F9',
+                          }}>
+                            <View>
+                              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#1E293B' }}>
+                                {inv.receipt || inv.id} — {inv.plan_id === 'plan_premium' ? 'AlphaCare Family Premium' : 'Starter Plan'}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                                Date: {inv.created_at ? new Date(inv.created_at).toLocaleDateString() : 'Recent'} • Status: {inv.status}
+                              </Text>
+                            </View>
+
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>
+                                ₹{(inv.amount_paise ? inv.amount_paise / 100 : 499).toFixed(0)}
+                              </Text>
+                              <TouchableOpacity
+                                style={{
+                                  backgroundColor: '#EDE9FE',
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5,
+                                  borderRadius: 8,
+                                }}
+                                onPress={() => {
+                                  setSelectedInvoice({
+                                    id: inv.receipt || inv.id,
+                                    date: inv.created_at ? new Date(inv.created_at).toLocaleDateString() : 'Today',
+                                    plan: inv.plan_id === 'plan_premium' ? 'AlphaCare Family Premium' : 'Starter Plan',
+                                    amount: `₹${(inv.amount_paise ? inv.amount_paise / 100 : 499).toFixed(0)}`,
+                                    status: inv.status || 'Paid',
+                                    method: 'Razorpay Sandbox (Test)'
+                                  });
+                                  setIsPaymentSuccessModalVisible(true);
+                                }}
+                              >
+                                <Text style={{ color: '#6D28D9', fontSize: 11, fontWeight: '800' }}>View Receipt</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  </View>
                 </View>
               )}
             </>
@@ -1496,12 +2598,25 @@ export const ParentDashboardScreen = ({ navigation }) => {
               ))}
             </View>
 
-            <Text style={styles.formLabel}>Incident Date (YYYY-MM-DD)</Text>
-            <TextInput
-              style={styles.modalInput}
-              value={incidentDate}
-              onChangeText={setIncidentDate}
-              placeholder="YYYY-MM-DD"
+            <Text style={styles.formLabel}>Incident Date</Text>
+            <TouchableOpacity
+              style={[styles.modalInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+              onPress={() => setShowIncidentDatePicker(true)}
+              activeOpacity={0.8}
+            >
+              <Text style={{ fontSize: 14, color: incidentDate ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                {incidentDate || 'Select Incident Date (YYYY-MM-DD)'}
+              </Text>
+              <Text style={{ fontSize: 16 }}>📅</Text>
+            </TouchableOpacity>
+
+            <CalendarPicker
+              visible={showIncidentDatePicker}
+              initialDate={incidentDate}
+              maxDate={new Date()}
+              title="Select Incident Date"
+              onSelect={(selected) => setIncidentDate(selected)}
+              onClose={() => setShowIncidentDatePicker(false)}
             />
 
             <Text style={styles.formLabel}>Location / Context (e.g. School bus, Playground, Online chat)</Text>
@@ -1548,8 +2663,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View>
-                <Text style={styles.modalTitle}>🔑 Manage Child Login Credentials</Text>
-                <Text style={styles.modalSub}>Reset password or view authentication status</Text>
+                <Text style={styles.modalTitle}>🔑 {t('parentDashboard.resetPasswordTitle', 'Reset Child Password')}</Text>
+                <Text style={styles.modalSub}>{t('parentDashboard.noEmailNeeded', 'Your child will use this username and password to log in. They do NOT need an email.')}</Text>
               </View>
               <TouchableOpacity onPress={() => setIsCredsModalVisible(false)}><Text style={styles.modalClose}>✕</Text></TouchableOpacity>
             </View>
@@ -1557,30 +2672,93 @@ export const ParentDashboardScreen = ({ navigation }) => {
             <Text style={styles.modalChildSub}>Child Name: <Text style={{ fontWeight: '800' }}>{selectedChildForCreds?.name}</Text></Text>
 
             <View style={styles.credInfoBox}>
-              <Text style={styles.credInfoLabel}>Assigned Child ID: <Text style={{ fontWeight: '700', color: '#1E293B' }}>{selectedChildForCreds?.user_id?.substring(0, 16)}...</Text></Text>
-              <Text style={styles.credInfoLabel}>Profile Status: <Text style={{ fontWeight: '700', color: '#16A34A' }}>Active Linked Profile</Text></Text>
+              <Text style={styles.credInfoLabel}>Child Username: <Text style={{ fontWeight: '700', color: '#1E293B' }}>{selectedChildForCreds?.username || (selectedChildForCreds?.name || '').toLowerCase().replace(/\s+/g, '_')}</Text></Text>
+              <Text style={styles.credInfoLabel}>Profile Status: <Text style={{ fontWeight: '700', color: selectedChildForCreds?.is_active === false ? '#DC2626' : '#16A34A' }}>{selectedChildForCreds?.is_active === false ? 'Inactive' : 'Active Linked Profile'}</Text></Text>
             </View>
 
-            <Text style={styles.formLabel}>Set New Password for Child</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, marginBottom: 4 }}>
+              <Text style={styles.formLabel}>{t('parentDashboard.passwordLabel', 'New Password')}</Text>
+              <TouchableOpacity onPress={() => {
+                const adjectives = ['Calm', 'Brave', 'Happy', 'Bright', 'Swift', 'Gentle'];
+                const nouns = ['Panda', 'Tiger', 'Eagle', 'Dolphin', 'Falcon'];
+                const num = Math.floor(1000 + Math.random() * 9000);
+                setNewChildPassword(`${adjectives[Math.floor(Math.random() * adjectives.length)]}${nouns[Math.floor(Math.random() * nouns.length)]}#${num}`);
+              }}>
+                <Text style={{ fontSize: 12, color: '#7C3AED', fontWeight: '800' }}>🎲 {t('parentDashboard.generatePassword', 'Generate Strong Password')}</Text>
+              </TouchableOpacity>
+            </View>
+
             <TextInput
               style={styles.modalInput}
-              secureTextEntry
               value={newChildPassword}
               onChangeText={setNewChildPassword}
               placeholder="Enter minimum 6 character password..."
             />
 
             <TouchableOpacity
-              style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED' }]}
+              style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED', marginTop: 12 }]}
               disabled={isResettingPassword}
               onPress={handleResetChildPassword}
             >
               {isResettingPassword ? (
                 <ActivityIndicator color="#FFF" />
               ) : (
-                <Text style={styles.modalSubmitText}>Update & Reset Password</Text>
+                <Text style={styles.modalSubmitText}>🔑 {t('parentDashboard.updatePasswordBtn', 'Update Password')}</Text>
               )}
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ================= MODAL 2B: DEACTIVATE CHILD ACCOUNT ================= */}
+      <Modal visible={isDeactivateModalVisible} animationType="fade" transparent onRequestClose={() => setIsDeactivateModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxWidth: 480, borderColor: '#FECACA', borderWidth: 1.5 }]}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={[styles.modalTitle, { color: '#DC2626' }]}>⚠️ {t('parentDashboard.deactivateTitle', 'Deactivate Child Account')}</Text>
+                <Text style={styles.modalSub}>Restricted access for {selectedChildForDeactivate?.name}</Text>
+              </View>
+              <TouchableOpacity onPress={() => setIsDeactivateModalVisible(false)}><Text style={styles.modalClose}>✕</Text></TouchableOpacity>
+            </View>
+
+            <View style={{ backgroundColor: '#FEF2F2', borderRadius: 12, padding: 14, marginVertical: 12, borderColor: '#FCA5A5', borderWidth: 1 }}>
+              <Text style={{ fontSize: 13, color: '#991B1B', lineHeight: 18, fontWeight: '600' }}>
+                {t('parentDashboard.deactivateWarning', 'Are you sure you want to deactivate this child account? The child will no longer be able to log in.')}
+              </Text>
+            </View>
+
+            <Text style={styles.formLabel}>
+              {t('parentDashboard.typeToConfirm', "Type child's name to confirm:")} <Text style={{ fontWeight: '800', color: '#1E293B' }}>{selectedChildForDeactivate?.name}</Text>
+            </Text>
+            <TextInput
+              style={styles.modalInput}
+              value={deactivateConfirmName}
+              onChangeText={setDeactivateConfirmName}
+              placeholder={`Type "${selectedChildForDeactivate?.name}" here`}
+            />
+
+            {deactivateError ? (
+              <View style={{ backgroundColor: '#FEE2E2', borderRadius: 8, padding: 8, marginVertical: 8 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '700' }}>⚠️ {deactivateError}</Text>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <TouchableOpacity
+                style={[styles.modalSubmitBtn, { flex: 1, backgroundColor: '#94A3B8' }]}
+                onPress={() => setIsDeactivateModalVisible(false)}
+              >
+                <Text style={styles.modalSubmitText}>{t('parentDashboard.close', 'Cancel')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalSubmitBtn, { flex: 1, backgroundColor: '#DC2626' }]}
+                disabled={isDeactivating}
+                onPress={handleDeactivateChild}
+              >
+                {isDeactivating ? <ActivityIndicator color="#FFF" /> : <Text style={styles.modalSubmitText}>{t('parentDashboard.deactivateBtn', 'Deactivate Account')}</Text>}
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -1665,18 +2843,31 @@ export const ParentDashboardScreen = ({ navigation }) => {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Request Counseling Session</Text>
+              <Text style={styles.modalTitle}>{t('parentDashboard.requestSession', 'Request Counseling Session')}</Text>
               <TouchableOpacity onPress={() => setIsAptModalVisible(false)}><Text style={styles.modalClose}>✕</Text></TouchableOpacity>
             </View>
 
             <Text style={styles.modalChildSub}>Child: <Text style={{ fontWeight: '800' }}>{selectedChildForApt?.name}</Text></Text>
 
-            <Text style={styles.formLabel}>Preferred Date (YYYY-MM-DD)</Text>
-            <TextInput
-              style={styles.modalInput}
-              value={aptDate}
-              onChangeText={setAptDate}
-              placeholder="YYYY-MM-DD"
+            <Text style={styles.formLabel}>Preferred Date</Text>
+            <TouchableOpacity
+              style={[styles.modalInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+              onPress={() => setShowAptDatePicker(true)}
+              activeOpacity={0.8}
+            >
+              <Text style={{ fontSize: 14, color: aptDate ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                {aptDate || 'Select Preferred Date (YYYY-MM-DD)'}
+              </Text>
+              <Text style={{ fontSize: 16 }}>📅</Text>
+            </TouchableOpacity>
+
+            <CalendarPicker
+              visible={showAptDatePicker}
+              initialDate={aptDate}
+              minDate={new Date()}
+              title="Select Preferred Date"
+              onSelect={(selected) => setAptDate(selected)}
+              onClose={() => setShowAptDatePicker(false)}
             />
 
             <Text style={styles.formLabel}>Reason / Notes for Counselor</Text>
@@ -1689,8 +2880,171 @@ export const ParentDashboardScreen = ({ navigation }) => {
             />
 
             <TouchableOpacity style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED' }]} disabled={isSubmittingApt} onPress={handleRequestAppointment}>
-              {isSubmittingApt ? <ActivityIndicator color="#FFF" /> : <Text style={styles.modalSubmitText}>Submit Appointment Request</Text>}
+              {isSubmittingApt ? <ActivityIndicator color="#FFF" /> : <Text style={styles.modalSubmitText}>{t('parentDashboard.submitAppointment', 'Submit Appointment Request')}</Text>}
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      
+      {/* ================= MODAL: PARENT CONSENT APPROVAL DIALOG ================= */}
+      <Modal
+        visible={!!selectedPendingConsent}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedPendingConsent(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxWidth: 540 }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={{ fontSize: 24 }}>🛡️</Text>
+                <Text style={styles.modalTitle}>Parental Authorization</Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedPendingConsent(null)}>
+                <Text style={{ fontSize: 20, color: '#94A3B8', fontWeight: '700' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 520 }}>
+              <View style={{ backgroundColor: '#F5F3FF', borderRadius: 12, padding: 14, marginBottom: 14 }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: '#5B21B6' }}>
+                  Child: {selectedPendingConsent?.child_name || selectedPendingConsent?.child?.name} (Age {selectedPendingConsent?.child?.age || '10-18'})
+                </Text>
+                <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 4 }}>
+                  Your child registered for AlphaCare and provided your email for parental consent.
+                </Text>
+              </View>
+
+              {/* Plain Language Summary */}
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B', marginBottom: 6 }}>
+                What happens when you approve:
+              </Text>
+              <View style={{ backgroundColor: '#F8F9FE', borderRadius: 12, padding: 12, marginBottom: 14 }}>
+                <Text style={{ fontSize: 12, color: '#475569', lineHeight: 18 }}>
+                  • Your child can access mindfulness games, mood logs, and safe wellness activities.{'\n'}
+                  • You can monitor general wellness trends and stress indicators in your Parent Portal.{'\n'}
+                  • Direct journal entries remain private to your child unless critical danger is detected.
+                </Text>
+              </View>
+
+              {/* Acknowledgement Checkboxes */}
+              <TouchableOpacity
+                onPress={() => setConsentCheckA(!consentCheckA)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 }}
+              >
+                <View style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 6,
+                  borderWidth: 1.5,
+                  borderColor: consentCheckA ? '#7C3AED' : '#CBD5E1',
+                  backgroundColor: consentCheckA ? '#7C3AED' : '#FFFFFF',
+                  justifyContent: 'center',
+                  alignItems: 'center'
+                }}>
+                  {consentCheckA ? <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '800' }}>✓</Text> : null}
+                </View>
+                <Text style={{ fontSize: 12.5, color: '#334155', flex: 1 }}>
+                  I confirm I am the parent or legal guardian of this child.
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => setConsentCheckB(!consentCheckB)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 }}
+              >
+                <View style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 6,
+                  borderWidth: 1.5,
+                  borderColor: consentCheckB ? '#7C3AED' : '#CBD5E1',
+                  backgroundColor: consentCheckB ? '#7C3AED' : '#FFFFFF',
+                  justifyContent: 'center',
+                  alignItems: 'center'
+                }}>
+                  {consentCheckB ? <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '800' }}>✓</Text> : null}
+                </View>
+                <Text style={{ fontSize: 12.5, color: '#334155', flex: 1 }}>
+                  I consent to AlphaCare processing wellness telemetry to support my child's wellbeing.
+                </Text>
+              </TouchableOpacity>
+
+              {/* 6-Digit Code Input */}
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#1E293B', marginBottom: 6 }}>
+                Enter 6-Digit Email Code <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+              <TextInput
+                style={{
+                  height: 48,
+                  borderRadius: 12,
+                  borderWidth: 1.5,
+                  borderColor: '#CBD5E1',
+                  paddingHorizontal: 14,
+                  fontSize: 16,
+                  fontWeight: '700',
+                  letterSpacing: 4,
+                  backgroundColor: '#FFFFFF',
+                  marginBottom: 12,
+                  textAlign: 'center'
+                }}
+                maxLength={6}
+                keyboardType="number-pad"
+                placeholder="••••••"
+                value={consentVerificationCode}
+                onChangeText={setConsentVerificationCode}
+              />
+
+              {consentActionError ? (
+                <View style={{ backgroundColor: '#FEF2F2', padding: 10, borderRadius: 8, marginBottom: 12 }}>
+                  <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '600' }}>⚠️ {consentActionError}</Text>
+                </View>
+              ) : null}
+
+              {consentActionSuccess ? (
+                <View style={{ backgroundColor: '#DCFCE7', padding: 10, borderRadius: 8, marginBottom: 12 }}>
+                  <Text style={{ color: '#166534', fontSize: 12, fontWeight: '700' }}>✅ {consentActionSuccess}</Text>
+                </View>
+              ) : null}
+
+              {/* Action Buttons */}
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                <TouchableOpacity
+                  disabled={isSubmittingConsentAction}
+                  onPress={() => handleParentConsentAction('DECLINE')}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: '#FECACA',
+                    backgroundColor: '#FEF2F2',
+                    alignItems: 'center'
+                  }}
+                >
+                  <Text style={{ color: '#DC2626', fontWeight: '700', fontSize: 13 }}>Decline</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  disabled={isSubmittingConsentAction}
+                  onPress={() => handleParentConsentAction('APPROVE')}
+                  style={{
+                    flex: 2,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: '#7C3AED',
+                    alignItems: 'center'
+                  }}
+                >
+                  {isSubmittingConsentAction ? (
+                    <ActivityIndicator size="small" color="#FFF" />
+                  ) : (
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Confirm & Approve</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1748,31 +3102,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
               <View>
                 <View style={{ backgroundColor: '#FAF5FF', borderColor: '#E9D5FF', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 14 }}>
                   <Text style={{ fontSize: 12.5, color: '#6B21A8', lineHeight: 18, fontWeight: '600' }}>
-                    💡 Enter the login credentials your child uses on AlphaCare to securely link their account and view real-time wellness telemetry.
+                    Enter the login credentials your child uses on AlphaCare to securely link their account and view wellness updates.
                   </Text>
-
-                  {/* QUICK 1-TAP LINK SUGGESTION */}
-                  <TouchableOpacity
-                    style={{
-                      marginTop: 8,
-                      backgroundColor: '#FFFFFF',
-                      borderColor: '#C084FC',
-                      borderWidth: 1,
-                      borderRadius: 8,
-                      paddingVertical: 6,
-                      paddingHorizontal: 10,
-                      alignSelf: 'flex-start'
-                    }}
-                    onPress={() => setLinkForm({
-                      identifier: 'chirraboinad@gmail.com',
-                      password: 'password123',
-                      relationship: 'Daughter'
-                    })}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#7C3AED' }}>
-                      ✨ Quick-Fill Devisri (chirraboinad@gmail.com)
-                    </Text>
-                  </TouchableOpacity>
                 </View>
 
                 <Text style={styles.formLabel}>Child's Username or Registered Email</Text>
@@ -1781,7 +3112,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
                   autoCapitalize="none"
                   value={linkForm.identifier}
                   onChangeText={(val) => setLinkForm(p => ({ ...p, identifier: val }))}
-                  placeholder="e.g. devisri or chirraboinad@gmail.com"
+                  placeholder="e.g. child_username or child@example.com"
                 />
 
                 <Text style={styles.formLabel}>Child's Login Password / Passcode</Text>
@@ -1842,89 +3173,458 @@ export const ParentDashboardScreen = ({ navigation }) => {
                 </TouchableOpacity>
               </View>
             ) : (
-              /* TAB 2: REGISTER NEW CHILD */
+              /* TAB 2: REGISTER NEW CHILD (3-STEP PROGRESSIVE WIZARD) */
               <View>
-                <Text style={styles.formLabel}>Child Full Name</Text>
-                <TextInput
-                  style={styles.modalInput}
-                  value={childForm.name}
-                  onChangeText={(val) => setChildForm(p => ({ ...p, name: val }))}
-                  placeholder="e.g. Devisri chirraboina"
-                />
+                {addChildStep !== 4 && (
+                  /* PROGRESS BAR */
+                  <View style={{ marginBottom: 18 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                      {[
+                        { step: 1, label: t('parentDashboard.step1Title', '1. Details') },
+                        { step: 2, label: t('parentDashboard.step2Title', '2. Credentials') },
+                        { step: 3, label: t('parentDashboard.step3Title', '3. Consent') }
+                      ].map((item) => {
+                        const isCurrent = addChildStep === item.step;
+                        const isDone = addChildStep > item.step;
+                        return (
+                          <View key={item.step} style={{ alignItems: 'center', flex: 1 }}>
+                            <View
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 14,
+                                backgroundColor: isDone ? '#10B981' : (isCurrent ? '#7C3AED' : '#E2E8F0'),
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                marginBottom: 4
+                              }}
+                            >
+                              <Text style={{ color: (isDone || isCurrent) ? '#FFF' : '#64748B', fontWeight: '800', fontSize: 12 }}>
+                                {isDone ? '✓' : item.step}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 10.5, fontWeight: isCurrent ? '800' : '600', color: isCurrent ? '#7C3AED' : '#64748B' }}>
+                              {item.label}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                    <View style={{ height: 4, backgroundColor: '#E2E8F0', borderRadius: 2, overflow: 'hidden' }}>
+                      <View
+                        style={{
+                          height: '100%',
+                          width: addChildStep === 1 ? '33%' : (addChildStep === 2 ? '66%' : '100%'),
+                          backgroundColor: '#7C3AED'
+                        }}
+                      />
+                    </View>
+                  </View>
+                )}
 
-                <View style={{ flexDirection: 'row', gap: 12 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.formLabel}>Age (Years)</Text>
+                {/* ================= STEP 1: CHILD DETAILS ================= */}
+                {addChildStep === 1 && (
+                  <View>
+                    <Text style={styles.formLabel}>{t('parentDashboard.fullName', 'Child Full Name')} *</Text>
                     <TextInput
                       style={styles.modalInput}
-                      value={childForm.age}
-                      keyboardType="numeric"
-                      onChangeText={(val) => setChildForm(p => ({ ...p, age: val }))}
-                      placeholder="e.g. 14"
+                      value={childForm.name}
+                      onChangeText={(val) => {
+                        setChildForm(p => {
+                          const cleanFirst = val.trim().toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
+                          const autoUser = p.username ? p.username : (cleanFirst ? `${cleanFirst}_${Math.floor(10 + Math.random() * 90)}` : '');
+                          return { ...p, name: val, username: autoUser };
+                        });
+                      }}
+                      placeholder="e.g. Aarav Sharma"
                     />
+
+                    {/* DATE OF BIRTH WITH CALENDAR PICKER */}
+                    <Text style={styles.formLabel}>{t('parentDashboard.dobLabel', 'Date of Birth')} *</Text>
+                    <TouchableOpacity
+                      style={[styles.modalInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+                      onPress={() => setIsDobPickerVisible(true)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ fontSize: 13.5, color: childForm.dob ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                        {childForm.dob ? `📅 ${childForm.dob}` : 'Select Date of Birth 📅'}
+                      </Text>
+                      {childForm.age !== null && (
+                        <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                          <Text style={{ fontSize: 11.5, color: '#6D28D9', fontWeight: '800' }}>
+                            {t('parentDashboard.ageCalculated', 'Age: {{age}} years old', { age: childForm.age })}
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+
+                    <CalendarPicker
+                      visible={isDobPickerVisible}
+                      initialDate={childForm.dob || '2012-01-01'}
+                      maxDate={new Date()}
+                      title="Select Child's Date of Birth"
+                      onSelect={(dateStr) => {
+                        handleDobChange(dateStr);
+                        setIsDobPickerVisible(false);
+                      }}
+                      onClose={() => setIsDobPickerVisible(false)}
+                    />
+
+                    {/* AGE VALIDATION: STRICTLY 10 TO 18 */}
+                    {childForm.age !== null && (childForm.age < 10 || childForm.age > 18) && (
+                      <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FCA5A5', borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 12 }}>
+                        <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '700', lineHeight: 16 }}>
+                          ⚠️ {t('parentDashboard.ageRestrictionError', 'AlphaCare is designed for children and teens aged 10-18. For other ages, please contact support.')}
+                        </Text>
+                      </View>
+                    )}
+
+                    {/* GRADE / CLASS SELECTOR */}
+                    <Text style={styles.formLabel}>{t('parentDashboard.gradeLabel', 'Grade / Class')}</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {['6th Grade', '7th Grade', '8th Grade', '9th Grade', '10th Grade', '11th Grade', '12th Grade'].map(grd => (
+                          <TouchableOpacity
+                            key={grd}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              borderWidth: 1,
+                              borderColor: childForm.grade === grd ? '#7C3AED' : '#E2E8F0',
+                              backgroundColor: childForm.grade === grd ? '#EDE9FE' : '#FFFFFF'
+                            }}
+                            onPress={() => setChildForm(p => ({ ...p, grade: grd }))}
+                          >
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: childForm.grade === grd ? '#7C3AED' : '#64748B' }}>
+                              {grd}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </ScrollView>
+
+                    {/* PREFERRED LANGUAGE & GENDER */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.formLabel}>{t('parentDashboard.languageLabel', 'Language')}</Text>
+                        <View style={{ flexDirection: 'row', gap: 4 }}>
+                          {[{ code: 'en', label: 'EN' }, { code: 'hi', label: 'HI' }, { code: 'mr', label: 'MR' }].map(l => (
+                            <TouchableOpacity
+                              key={l.code}
+                              style={{
+                                flex: 1,
+                                paddingVertical: 6,
+                                borderRadius: 6,
+                                borderWidth: 1,
+                                borderColor: childForm.language === l.code ? '#7C3AED' : '#E2E8F0',
+                                backgroundColor: childForm.language === l.code ? '#EDE9FE' : '#FFF',
+                                alignItems: 'center'
+                              }}
+                              onPress={() => setChildForm(p => ({ ...p, language: l.code }))}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: childForm.language === l.code ? '#7C3AED' : '#64748B' }}>
+                                {l.label}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.formLabel}>{t('parentDashboard.genderLabel', 'Gender')}</Text>
+                        <View style={{ flexDirection: 'row', gap: 4 }}>
+                          {['Boy', 'Girl'].map(g => (
+                            <TouchableOpacity
+                              key={g}
+                              style={{
+                                flex: 1,
+                                paddingVertical: 6,
+                                borderRadius: 6,
+                                borderWidth: 1,
+                                borderColor: childForm.gender === g ? '#7C3AED' : '#E2E8F0',
+                                backgroundColor: childForm.gender === g ? '#EDE9FE' : '#FFF',
+                                alignItems: 'center'
+                              }}
+                              onPress={() => setChildForm(p => ({ ...p, gender: g }))}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: childForm.gender === g ? '#7C3AED' : '#64748B' }}>
+                                {g}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.modalSubmitBtn,
+                        {
+                          backgroundColor: (!childForm.name.trim() || !childForm.dob || childForm.age === null || childForm.age < 10 || childForm.age > 18)
+                            ? '#CBD5E1'
+                            : '#7C3AED',
+                          marginTop: 6
+                        }
+                      ]}
+                      disabled={!childForm.name.trim() || !childForm.dob || childForm.age === null || childForm.age < 10 || childForm.age > 18}
+                      onPress={() => setAddChildStep(2)}
+                    >
+                      <Text style={styles.modalSubmitText}>{t('parentDashboard.nextStep', 'Next Step')} ➡️</Text>
+                    </TouchableOpacity>
                   </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.formLabel}>Relationship</Text>
+                )}
+
+                {/* ================= STEP 2: LOGIN DETAILS ================= */}
+                {addChildStep === 2 && (
+                  <View>
+                    <View style={{ backgroundColor: '#FAF5FF', borderColor: '#DDD6FE', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                      <Text style={{ fontSize: 12, color: '#6D28D9', lineHeight: 17, fontWeight: '600' }}>
+                        💡 {t('parentDashboard.noEmailNeeded', 'Your child will use this username and password to log in. They do NOT need an email.')}
+                      </Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <Text style={styles.formLabel}>{t('parentDashboard.usernameLabel', 'Child Username')} *</Text>
+                      <TouchableOpacity onPress={() => checkUsernameAvailability()}>
+                        <Text style={{ fontSize: 11.5, color: '#7C3AED', fontWeight: '800' }}>
+                          {isCheckingUsername ? 'Checking...' : `🔍 ${t('parentDashboard.checkAvailability', 'Check Availability')}`}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                     <TextInput
                       style={styles.modalInput}
-                      value={childForm.relationship}
-                      onChangeText={(val) => setChildForm(p => ({ ...p, relationship: val }))}
-                      placeholder="e.g. Daughter"
+                      autoCapitalize="none"
+                      value={childForm.username}
+                      onChangeText={(val) => {
+                        setUsernameAvailability(null);
+                        setChildForm(p => ({ ...p, username: val.toLowerCase().replace(/[^a-z0-9_]/g, '') }));
+                      }}
+                      placeholder="e.g. aarav_42"
                     />
+
+                    {usernameAvailability && (
+                      <View style={{ padding: 6, borderRadius: 6, backgroundColor: usernameAvailability.available ? '#DCFCE7' : '#FEE2E2', marginBottom: 8 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: usernameAvailability.available ? '#166534' : '#991B1B' }}>
+                          {usernameAvailability.available ? `✓ ${t('parentDashboard.usernameAvailable', 'Username is available!')}` : `⚠️ ${t('parentDashboard.usernameTaken', 'This username is already taken. Please choose another.')}`}
+                        </Text>
+                      </View>
+                    )}
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, marginBottom: 4 }}>
+                      <Text style={styles.formLabel}>{t('parentDashboard.passwordLabel', 'Password')} *</Text>
+                      <TouchableOpacity onPress={handleGeneratePassword}>
+                        <Text style={{ fontSize: 11.5, color: '#7C3AED', fontWeight: '800' }}>
+                          🎲 {t('parentDashboard.generatePassword', 'Generate Strong Password')}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <TextInput
+                      style={styles.modalInput}
+                      value={childForm.password}
+                      onChangeText={(val) => setChildForm(p => ({ ...p, password: val }))}
+                      placeholder="e.g. CalmPanda#4821 (min 6 characters)"
+                    />
+
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                      <TouchableOpacity
+                        style={[styles.modalSubmitBtn, { flex: 1, backgroundColor: '#94A3B8' }]}
+                        onPress={() => setAddChildStep(1)}
+                      >
+                        <Text style={styles.modalSubmitText}>⬅️ {t('parentDashboard.previousStep', 'Back')}</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.modalSubmitBtn,
+                          {
+                            flex: 1,
+                            backgroundColor: (!childForm.username.trim() || childForm.username.length < 3 || !childForm.password || childForm.password.length < 6)
+                              ? '#CBD5E1'
+                              : '#7C3AED'
+                          }
+                        ]}
+                        disabled={!childForm.username.trim() || childForm.username.length < 3 || !childForm.password || childForm.password.length < 6}
+                        onPress={() => setAddChildStep(3)}
+                      >
+                        <Text style={styles.modalSubmitText}>{t('parentDashboard.nextStep', 'Next')} ➡️</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                </View>
+                )}
 
-                <Text style={styles.formLabel}>New Login Username or Email</Text>
-                <TextInput
-                  style={styles.modalInput}
-                  autoCapitalize="none"
-                  value={childForm.email}
-                  onChangeText={(val) => setChildForm(p => ({ ...p, email: val }))}
-                  placeholder="e.g. devisri or chirraboinad@gmail.com"
-                />
+                {/* ================= STEP 3: PARENT CONSENT ================= */}
+                {addChildStep === 3 && (
+                  <View>
+                    {/* PLAIN LANGUAGE PRIVACY SUMMARY */}
+                    <View style={{ backgroundColor: '#F8FAFC', borderColor: '#E2E8F0', borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#1E293B', marginBottom: 4 }}>
+                        🛡️ AlphaCare Child Privacy Safeguard
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#475569', lineHeight: 16 }}>
+                        • We collect mood reflections, stress scores and game activity strictly for wellness support.{'\n'}
+                        • Zero ads, no public profile, and data is never sold or shared with third parties.{'\n'}
+                        • Licensed counselors only view data if an appointment is booked with parental approval.
+                      </Text>
+                    </View>
 
-                <Text style={styles.formLabel}>Set Child Password (min 6 characters)</Text>
-                <TextInput
-                  style={styles.modalInput}
-                  secureTextEntry
-                  value={childForm.password}
-                  onChangeText={(val) => setChildForm(p => ({ ...p, password: val }))}
-                  placeholder="Create password for child"
-                />
+                    {/* CHECKBOX 1: GUARDIAN CONFIRMATION */}
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 10 }}
+                      onPress={() => setChildForm(p => ({ ...p, consentGuardian: !p.consentGuardian }))}
+                    >
+                      <View style={{ width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: childForm.consentGuardian ? '#7C3AED' : '#94A3B8', backgroundColor: childForm.consentGuardian ? '#7C3AED' : '#FFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                        {childForm.consentGuardian && <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '900' }}>✓</Text>}
+                      </View>
+                      <Text style={{ fontSize: 12, color: '#334155', flex: 1, lineHeight: 18 }}>
+                        {t('parentDashboard.consentGuardian', 'I am the parent or legal guardian of {{name}}.', { name: childForm.name || 'this child' })} *
+                      </Text>
+                    </TouchableOpacity>
 
-                <Text style={styles.formLabel}>Confirm Password</Text>
-                <TextInput
-                  style={styles.modalInput}
-                  secureTextEntry
-                  value={childForm.confirmPassword}
-                  onChangeText={(val) => setChildForm(p => ({ ...p, confirmPassword: val }))}
-                  placeholder="Confirm password"
-                />
+                    {/* CHECKBOX 2: DATA PROCESSING CONSENT */}
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 10 }}
+                      onPress={() => setChildForm(p => ({ ...p, consentData: !p.consentData }))}
+                    >
+                      <View style={{ width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: childForm.consentData ? '#7C3AED' : '#94A3B8', backgroundColor: childForm.consentData ? '#7C3AED' : '#FFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                        {childForm.consentData && <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '900' }}>✓</Text>}
+                      </View>
+                      <Text style={{ fontSize: 12, color: '#334155', flex: 1, lineHeight: 18 }}>
+                        {t('parentDashboard.consentData', "I consent to AlphaCare processing my child's wellness data as described in the Privacy Policy.")} *
+                      </Text>
+                    </TouchableOpacity>
 
-                {createChildError ? (
-                  <View style={{ backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#F87171', borderRadius: 8, padding: 10, marginVertical: 8 }}>
-                    <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '700' }}>⚠️ {createChildError}</Text>
+                    {/* CHECKBOX 3: OPTIONAL WEEKLY EMAIL DIGEST */}
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 14 }}
+                      onPress={() => setChildForm(p => ({ ...p, consentDigest: !p.consentDigest }))}
+                    >
+                      <View style={{ width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: childForm.consentDigest ? '#7C3AED' : '#94A3B8', backgroundColor: childForm.consentDigest ? '#7C3AED' : '#FFF', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                        {childForm.consentDigest && <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '900' }}>✓</Text>}
+                      </View>
+                      <Text style={{ fontSize: 12, color: '#64748B', flex: 1, lineHeight: 18 }}>
+                        {t('parentDashboard.consentWeeklyDigest', "Allow AlphaCare to send me weekly email summaries of {{name}}'s wellness progress.", { name: childForm.name || 'my child' })}
+                      </Text>
+                    </TouchableOpacity>
+
+                    {createChildError ? (
+                      <View style={{ backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#F87171', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                        <Text style={{ color: '#991B1B', fontSize: 11.5, fontWeight: '700' }}>⚠️ {createChildError}</Text>
+                      </View>
+                    ) : null}
+
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <TouchableOpacity
+                        style={[styles.modalSubmitBtn, { flex: 1, backgroundColor: '#94A3B8' }]}
+                        onPress={() => setAddChildStep(2)}
+                      >
+                        <Text style={styles.modalSubmitText}>⬅️ {t('parentDashboard.previousStep', 'Back')}</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.modalSubmitBtn,
+                          {
+                            flex: 1.5,
+                            backgroundColor: (!childForm.consentGuardian || !childForm.consentData) ? '#CBD5E1' : '#7C3AED'
+                          }
+                        ]}
+                        disabled={isCreatingChild || !childForm.consentGuardian || !childForm.consentData}
+                        onPress={handleAddChild}
+                      >
+                        {isCreatingChild ? (
+                          <ActivityIndicator color="#FFF" />
+                        ) : (
+                          <Text style={styles.modalSubmitText}>
+                            ✨ {t('parentDashboard.createAccountBtn', "Create Account for {{name}}", { name: childForm.name || 'Child' })}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                ) : null}
+                )}
 
-                {createChildSuccess ? (
-                  <View style={{ backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC', borderRadius: 8, padding: 10, marginVertical: 8 }}>
-                    <Text style={{ color: '#166534', fontSize: 12, fontWeight: '800' }}>{createChildSuccess}</Text>
+                {/* ================= STEP 4: SUCCESS & LOGIN CARD ================= */}
+                {addChildStep === 4 && (
+                  <View style={{ alignItems: 'center', paddingVertical: 8 }}>
+                    <View style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: '#DCFCE7', alignItems: 'center', justifyContent: 'center', marginBottom: 10 }}>
+                      <Text style={{ fontSize: 28, color: '#16A34A' }}>✓</Text>
+                    </View>
+
+                    <Text style={{ fontSize: 18, fontWeight: '900', color: '#1E293B', marginBottom: 4, textAlign: 'center' }}>
+                      Account Created Successfully!
+                    </Text>
+                    <Text style={{ fontSize: 12.5, color: '#64748B', textAlign: 'center', marginBottom: 16 }}>
+                      Your child can now log in using these credentials. Please save or download this card.
+                    </Text>
+
+                    {/* SUMMARY LOGIN CARD */}
+                    <View style={{ width: '100%', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE', borderWidth: 1.5, borderRadius: 12, padding: 14, marginBottom: 16 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <Text style={{ fontSize: 12, color: '#6D28D9', fontWeight: '700' }}>Child Name:</Text>
+                        <Text style={{ fontSize: 13, color: '#1E1B4B', fontWeight: '800' }}>{createdChildCard?.name}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <Text style={{ fontSize: 12, color: '#6D28D9', fontWeight: '700' }}>Username:</Text>
+                        <Text style={{ fontSize: 14, color: '#7C3AED', fontWeight: '900' }}>{createdChildCard?.username}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <Text style={{ fontSize: 12, color: '#6D28D9', fontWeight: '700' }}>Password:</Text>
+                        <Text style={{ fontSize: 14, color: '#16A34A', fontWeight: '900' }}>{createdChildCard?.password}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 12, color: '#6D28D9', fontWeight: '700' }}>Age & Grade:</Text>
+                        <Text style={{ fontSize: 12.5, color: '#1E1B4B', fontWeight: '700' }}>
+                          {createdChildCard?.age} years old • {createdChildCard?.grade}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* ACTION BUTTONS */}
+                    <View style={{ flexDirection: 'row', gap: 8, width: '100%', marginBottom: 12 }}>
+                      <TouchableOpacity
+                        style={[styles.modalSubmitBtn, { flex: 1, backgroundColor: '#0284C7' }]}
+                        onPress={() => handleCopyCredentials(createdChildCard)}
+                      >
+                        <Text style={styles.modalSubmitText}>📋 {t('parentDashboard.copyCredentials', 'Copy')}</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.modalSubmitBtn, { flex: 1.2, backgroundColor: '#0D9488' }]}
+                        onPress={() => handleDownloadCard(createdChildCard)}
+                      >
+                        <Text style={styles.modalSubmitText}>🖨️ {t('parentDashboard.downloadCard', 'Download Card')}</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[styles.modalSubmitBtn, { width: '100%', backgroundColor: '#7C3AED' }]}
+                      onPress={() => {
+                        setIsAddChildModalVisible(false);
+                        setAddChildStep(1);
+                        setChildForm({
+                          name: '',
+                          dob: '',
+                          age: null,
+                          grade: '8th Grade',
+                          language: 'en',
+                          gender: 'Prefer not to say',
+                          username: '',
+                          password: '',
+                          relationship: 'Daughter',
+                          consentGuardian: false,
+                          consentData: false,
+                          consentDigest: false
+                        });
+                        setCreatedChildCard(null);
+                        setCreateChildError('');
+                        setCreateChildSuccess('');
+                      }}
+                    >
+                      <Text style={styles.modalSubmitText}>✓ {t('parentDashboard.done', 'Done')}</Text>
+                    </TouchableOpacity>
                   </View>
-                ) : null}
-
-                <TouchableOpacity
-                  style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED', marginTop: 8, ...(Platform.OS === 'web' ? { cursor: 'pointer' } : {}) }]}
-                  activeOpacity={0.7}
-                  disabled={isCreatingChild}
-                  onPress={handleAddChild}
-                >
-                  {isCreatingChild ? (
-                    <ActivityIndicator color="#FFF" />
-                  ) : (
-                    <Text style={styles.modalSubmitText}>✨ Create & Link New Child Account</Text>
-                  )}
-                </TouchableOpacity>
+                )}
               </View>
             )}
           </View>
@@ -2013,18 +3713,30 @@ export const ParentDashboardScreen = ({ navigation }) => {
                 <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 6 }}>1. Stress Assessment Evaluation</Text>
                 <Text style={{ fontSize: 13, color: '#334155', lineHeight: 19 }}>
                   {selectedChildForReport?.latestAssessment ? (
-                    `Student completed the validated stress assessment. Evaluated level is ${selectedChildForReport.latestAssessment.stress_level} (${selectedChildForReport.latestAssessment.final_stress_score ? `${selectedChildForReport.latestAssessment.final_stress_score}/100` : 'Assessed'}).`
+                    selectedChildForReport.latestAssessment.situationDiagnosis
+                      ? `${selectedChildForReport.latestAssessment.situationDiagnosis} (Risk: ${selectedChildForReport.latestAssessment.stress_level}, Score: ${selectedChildForReport.latestAssessment.final_stress_score ?? '—'}/100)`
+                      : `Student completed the validated stress assessment. Evaluated level is ${selectedChildForReport.latestAssessment.stress_level} (${selectedChildForReport.latestAssessment.final_stress_score ? `${selectedChildForReport.latestAssessment.final_stress_score}/100` : 'Assessed'}).`
                   ) : (
-                    'Baseline check-ins indicate stable wellbeing patterns. Regular assessments help maintain early intervention support.'
+                    'No assessment shared yet. Encourage your child to complete and share a wellness check-in.'
                   )}
                 </Text>
+                {Array.isArray(selectedChildForReport?.latestAssessment?.rootTriggers) && selectedChildForReport.latestAssessment.rootTriggers.length > 0 && (
+                  <View style={{ marginTop: 8 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#475569', marginBottom: 4 }}>Key Focus Areas:</Text>
+                    {selectedChildForReport.latestAssessment.rootTriggers.map((trig, ti) => (
+                      <Text key={ti} style={{ fontSize: 12, color: '#334155' }}>• {trig}</Text>
+                    ))}
+                  </View>
+                )}
               </View>
 
               {/* SECTION: EMOTIONAL SENTIMENT */}
               <View style={{ backgroundColor: '#F8FAFC', padding: 14, borderRadius: 10, marginBottom: 14, borderWidth: 1, borderColor: '#E2E8F0' }}>
                 <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 6 }}>2. Emotional Sentiment & Reflection</Text>
                 <Text style={{ fontSize: 13, color: '#334155', lineHeight: 19 }}>
-                  Emotional trend is classified as <Text style={{ fontWeight: '800' }}>{selectedChildForReport?.journalTrend?.trendText || 'Emotionally Stable'}</Text>.
+                  {selectedChildForReport?.latestAssessment?.dominant_mood
+                    ? `Current mood indicator: ${selectedChildForReport.latestAssessment.dominant_mood}.`
+                    : <>Emotional trend is classified as <Text style={{ fontWeight: '800' }}>{selectedChildForReport?.journalTrend?.trendText || 'Emotionally Stable'}</Text>.</>}
                 </Text>
               </View>
 
@@ -2032,7 +3744,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
               <View style={{ backgroundColor: '#F8FAFC', padding: 14, borderRadius: 10, marginBottom: 16, borderWidth: 1, borderColor: '#E2E8F0' }}>
                 <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 6 }}>3. Professional Counselor Oversight</Text>
                 <Text style={{ fontSize: 13, color: '#334155' }}>
-                  Assigned Practitioner: <Text style={{ fontWeight: '800' }}>{selectedChildForReport?.assignedCounselor?.full_name || 'Dr. Sarah Jenkins'}</Text> ({selectedChildForReport?.assignedCounselor?.qualification || 'Licensed Child Psychologist'})
+                  Assigned Practitioner: <Text style={{ fontWeight: '800' }}>{selectedChildForReport?.assignedCounselor?.full_name || 'Pending Counselor Assignment'}</Text>
+                  {selectedChildForReport?.assignedCounselor?.qualification ? ` (${selectedChildForReport.assignedCounselor.qualification})` : ''}
                 </Text>
               </View>
 
@@ -2059,7 +3772,10 @@ export const ParentDashboardScreen = ({ navigation }) => {
       {/* NOTIFICATION CENTER MODAL */}
       <NotificationCenterModal
         visible={isNotificationModalVisible}
-        onClose={() => setIsNotificationModalVisible(false)}
+        onClose={() => {
+          setIsNotificationModalVisible(false);
+          fetchUnreadNotifs();
+        }}
         navigation={navigation}
         userRole="parent"
       />
@@ -2094,7 +3810,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
             </View>
           </View>
 
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
             <View style={[styles.riskBadgePill, { backgroundColor: riskStyle.bg, borderColor: riskStyle.border }]}>
               <Text style={[styles.riskBadgeText, { color: riskStyle.text }]}>{riskStyle.label}</Text>
             </View>
@@ -2103,10 +3819,23 @@ export const ParentDashboardScreen = ({ navigation }) => {
               style={styles.credsBtn}
               onPress={() => {
                 setSelectedChildForCreds(child);
+                setNewChildPassword('');
                 setIsCredsModalVisible(true);
               }}
             >
-              <Text style={styles.credsBtnText}>🔑 Credentials</Text>
+              <Text style={styles.credsBtnText}>🔑 {t('parentDashboard.passwordLabel', 'Password')}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.credsBtn, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}
+              onPress={() => {
+                setSelectedChildForDeactivate(child);
+                setDeactivateConfirmName('');
+                setDeactivateError('');
+                setIsDeactivateModalVisible(true);
+              }}
+            >
+              <Text style={[styles.credsBtnText, { color: '#DC2626' }]}>⚠️ {t('parentDashboard.deactivateBtn', 'Deactivate')}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -2147,7 +3876,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
             <Text style={styles.sentimentLabel}>Emotional Trend</Text>
             <Text style={styles.sentimentValue}>{child.journalTrend?.trendText || 'No Check-ins Logged Yet'}</Text>
             <Text style={styles.sentimentNote}>
-              {child.journalTrend?.trendText ? 'Based on real journal & mood entries' : 'Awaiting student check-in'}
+              {child.journalTrend?.subtitle || (child.journalTrend?.trendText ? 'Based on real journal & mood entries' : 'Awaiting student check-in')}
             </Text>
           </View>
         </View>
@@ -2178,10 +3907,10 @@ export const ParentDashboardScreen = ({ navigation }) => {
               <Text style={{ fontSize: 16 }}>🩺</Text>
               <View>
                 <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B' }}>
-                  {child.assignedCounselor?.full_name || 'Dr. Veda Siddi'}
+                  {child.assignedCounselor?.full_name || 'Assigned Child Counselor'}
                 </Text>
                 <Text style={{ fontSize: 11, color: '#64748B' }}>
-                  {child.assignedCounselor?.specialization || 'Clinical Child Psychologist (RCI) • Adolescent Guidance'}
+                  {child.assignedCounselor?.specialization || 'Clinical Child Psychologist • Adolescent Guidance'}
                 </Text>
               </View>
             </View>
@@ -2189,8 +3918,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
               style={styles.chatCounselorBtn}
               onPress={() => {
                 navigation.navigate('CounselorChat', {
-                  counselorId: child.assignedCounselor?.user_id || 'counselor_veda_01',
-                  counselorName: child.assignedCounselor?.full_name || 'Dr. Veda Siddi',
+                  counselorId: child.assignedCounselor?.user_id || 'counselor_assigned',
+                  counselorName: child.assignedCounselor?.full_name || 'Assigned Child Counselor',
                   childId: child.user_id,
                   childName: child.name,
                   currentRole: 'parent'
@@ -2242,6 +3971,73 @@ export const ParentDashboardScreen = ({ navigation }) => {
             <Text style={[styles.actionBtnText, { color: '#DC2626' }]}>🚨 Report Incident</Text>
           </TouchableOpacity>
         </View>
+        {/* ================= MODAL 6: INVOICE / RECEIPT MODAL (M12) ================= */}
+        <Modal visible={isPaymentSuccessModalVisible} animationType="fade" transparent onRequestClose={() => setIsPaymentSuccessModalVisible(false)}>
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalCard, { maxWidth: 460 }]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={{ fontSize: 20 }}>🧾</Text>
+                  <Text style={styles.modalTitle}>AlphaCare Tax Invoice & Receipt</Text>
+                </View>
+                <TouchableOpacity onPress={() => setIsPaymentSuccessModalVisible(false)}>
+                  <Text style={styles.modalClose}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              {selectedInvoice && (
+                <View style={{ paddingVertical: 12 }}>
+                  <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Invoice Number</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#1E293B', marginBottom: 10 }}>{selectedInvoice.id}</Text>
+
+                    <View style={{ height: 1, backgroundColor: '#E2E8F0', marginVertical: 8 }} />
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginVertical: 4 }}>
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>Plan / Service:</Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#1E293B' }}>{selectedInvoice.plan}</Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginVertical: 4 }}>
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>Issue Date:</Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#1E293B' }}>{selectedInvoice.date}</Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginVertical: 4 }}>
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>Billed Amount:</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#15803D' }}>{selectedInvoice.amount}</Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginVertical: 4 }}>
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>Payment Status:</Text>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#15803D' }}>✓ {selectedInvoice.status}</Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginVertical: 4 }}>
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>Payment Method:</Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#64748B' }}>{selectedInvoice.method}</Text>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED' }]}
+                    onPress={() => {
+                      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.print) {
+                        window.print();
+                      } else {
+                        Alert.alert('Download Receipt', 'Invoice PDF sent to your registered email.');
+                      }
+                      setIsPaymentSuccessModalVisible(false);
+                    }}
+                  >
+                    <Text style={styles.modalSubmitText}>🖨️ Print / Download Official Receipt</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          </View>
+        </Modal>
+
       </View>
     );
   }
@@ -2270,10 +4066,34 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     elevation: 2
   },
+  topBarMobile: {
+    paddingHorizontal: 12,
+    paddingTop: Platform.OS === 'ios' ? 44 : 12,
+    paddingBottom: 12,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 10
+  },
+  topBarBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center'
+  },
+  topBarBrandRowMobile: {
+    justifyContent: 'space-between',
+    gap: 8
+  },
+  topMobileCompactControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0
+  },
   brandGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12
+    gap: 10,
+    flex: 1,
+    minWidth: 0
   },
   brandBadge: {
     width: 42,
@@ -2301,6 +4121,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12
+  },
+  topRightActionsMobile: {
+    flexWrap: 'wrap',
+    gap: 8,
+    width: '100%'
+  },
+  userGreetingMobile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 0,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8
   },
   topActionBtn: {
     paddingHorizontal: 12,
@@ -2344,6 +4178,9 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row'
   },
+  bodyLayoutMobile: {
+    flexDirection: 'column'
+  },
   navBar: {
     width: 240,
     backgroundColor: '#FFFFFF',
@@ -2353,6 +4190,8 @@ const styles = StyleSheet.create({
   },
   navBarMobile: {
     width: '100%',
+    flexGrow: 0,
+    flexShrink: 0,
     borderRightWidth: 0,
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
@@ -2393,6 +4232,9 @@ const styles = StyleSheet.create({
   contentContainer: {
     padding: 24
   },
+  contentContainerMobile: {
+    padding: 14
+  },
   loadingBox: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -2423,6 +4265,12 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 3
+  },
+  heroCardMobile: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    padding: 18,
+    gap: 12
   },
   heroTitle: {
     fontSize: 22,

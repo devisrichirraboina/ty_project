@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
+import { useTranslation } from 'react-i18next';
 
 export const ConsentPrivacyModal = ({
   visible,
@@ -20,6 +21,7 @@ export const ConsentPrivacyModal = ({
   childId = null,
   childName = null
 }) => {
+  const { t } = useTranslation();
   const [consentData, setConsentData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -120,9 +122,9 @@ export const ConsentPrivacyModal = ({
                 <Text style={{ fontSize: 20 }}>🛡️</Text>
               </View>
               <View>
-                <Text style={styles.title}>Privacy & Guardian Consent</Text>
+                <Text style={styles.title}>{t('consentModal.title', 'Privacy & Guardian Consent')}</Text>
                 <Text style={styles.subtitle}>
-                  {childName ? `Managing settings for ${childName}` : 'How AlphaCare safeguards your data'}
+                  {childName ? `Managing settings for ${childName}` : t('consentModal.subtitle', 'Your privacy, safety, and choices')}
                 </Text>
               </View>
             </View>
@@ -137,19 +139,19 @@ export const ConsentPrivacyModal = ({
               style={[styles.tabItem, activeTab === 'overview' && styles.tabItemActive]}
               onPress={() => setActiveTab('overview')}
             >
-              <Text style={[styles.tabText, activeTab === 'overview' && styles.tabTextActive]}>Overview & Status</Text>
+              <Text style={[styles.tabText, activeTab === 'overview' && styles.tabTextActive]}>{t('consentModal.overview', 'Overview')}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.tabItem, activeTab === 'data_usage' && styles.tabItemActive]}
               onPress={() => setActiveTab('data_usage')}
             >
-              <Text style={[styles.tabText, activeTab === 'data_usage' && styles.tabTextActive]}>What We Collect</Text>
+              <Text style={[styles.tabText, activeTab === 'data_usage' && styles.tabTextActive]}>{t('consentModal.dataUsage', 'Data Usage')}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.tabItem, activeTab === 'sharing' && styles.tabItemActive]}
               onPress={() => setActiveTab('sharing')}
             >
-              <Text style={[styles.tabText, activeTab === 'sharing' && styles.tabTextActive]}>AI & Security</Text>
+              <Text style={[styles.tabText, activeTab === 'sharing' && styles.tabTextActive]}>{t('consentModal.sharing', 'AI & Security')}</Text>
             </TouchableOpacity>
           </View>
 
@@ -157,7 +159,7 @@ export const ConsentPrivacyModal = ({
           {isLoading ? (
             <View style={{ padding: 40, alignItems: 'center' }}>
               <ActivityIndicator size="large" color="#8B5CF6" />
-              <Text style={{ marginTop: 12, color: '#64748B', fontSize: 13 }}>Loading privacy profile...</Text>
+              <Text style={{ marginTop: 12, color: '#64748B', fontSize: 13 }}>{t('common.loading', 'Loading privacy profile...')}</Text>
             </View>
           ) : (
             <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
@@ -170,39 +172,38 @@ export const ConsentPrivacyModal = ({
                       <Text style={{ fontSize: 24 }}>{isGranted ? '✅' : '⚠️'}</Text>
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.statusTitle, { color: isGranted ? '#065F46' : '#92400E' }]}>
-                          Consent Status: {consentData?.status || 'GRANTED'}
+                          {isGranted ? t('consentModal.statusGranted', 'Active Consent Granted') : t('consentModal.statusRevoked', 'Consent Revoked / Restricted')}
                         </Text>
                         <Text style={[styles.statusSub, { color: isGranted ? '#047857' : '#B45309' }]}>
                           {isGranted
-                            ? 'Wellness monitoring and personalized coping recommendations are active.'
-                            : 'Consent is paused. Sensitive assessment history is restricted.'}
+                            ? t('consentModal.subtitle', 'Wellness monitoring and personalized coping recommendations are active.')
+                            : t('consentModal.statusRevoked', 'Consent is paused. Sensitive assessment history is restricted.')}
                         </Text>
                       </View>
                     </View>
                   </View>
 
                   <View style={styles.card}>
-                    <Text style={styles.cardTitle}>👶 Child-Friendly Privacy Promise</Text>
+                    <Text style={styles.cardTitle}>👶 {t('consentModal.tabOverview', 'Child-Friendly Privacy Promise')}</Text>
                     <Text style={styles.cardDesc}>
-                      AlphaCare uses your daily mood check-ins and relaxation exercises to help you feel your best.
-                      Here is our promise to you:
+                      {t('consentModal.subtitle', 'AlphaCare uses your daily mood check-ins and relaxation exercises to help you feel your best.')}
                     </Text>
                     <View style={styles.bulletItem}>
                       <Text style={styles.bulletDot}>💜</Text>
                       <Text style={styles.bulletText}>
-                        <Text style={{ fontWeight: '700' }}>Your Voice Matters:</Text> You only share what you feel comfortable sharing.
+                        <Text style={{ fontWeight: '700' }}>{t('consentModal.yourVoiceMatters', 'Your Voice Matters:')}</Text> {t('profile.subtitle', 'You only share what you feel comfortable sharing.')}
                       </Text>
                     </View>
                     <View style={styles.bulletItem}>
                       <Text style={styles.bulletDot}>🔒</Text>
                       <Text style={styles.bulletText}>
-                        <Text style={{ fontWeight: '700' }}>Private & Protected:</Text> Your personal thoughts are never posted publicly or sold.
+                        <Text style={{ fontWeight: '700' }}>{t('common.profilePrivacy', 'Private & Protected:')}</Text> {t('faceScan.privacyText', 'Your personal thoughts are never posted publicly or sold.')}
                       </Text>
                     </View>
                     <View style={styles.bulletItem}>
                       <Text style={styles.bulletDot}>👩‍⚕️</Text>
                       <Text style={styles.bulletText}>
-                        <Text style={{ fontWeight: '700' }}>Caring Support:</Text> Only your linked parent and assigned school counselor can review your wellness progress.
+                        <Text style={{ fontWeight: '700' }}>{t('consentModal.caringSupport', 'Caring Support:')}</Text> {t('counselorChat.directorySub', 'Only your linked parent and assigned school counselor can review your wellness progress.')}
                       </Text>
                     </View>
                   </View>
@@ -210,9 +211,9 @@ export const ConsentPrivacyModal = ({
                   {/* PARENT/GUARDIAN ACTION CONTROLS */}
                   {userRole === 'parent' && (
                     <View style={styles.actionCard}>
-                      <Text style={styles.actionCardTitle}>Guardian Authorization Controls</Text>
+                      <Text style={styles.actionCardTitle}>{t('consentModal.title', 'Guardian Authorization Controls')}</Text>
                       <Text style={styles.actionCardDesc}>
-                        As a legal guardian, you can grant or withdraw consent for automated wellness tracking at any time.
+                        {t('consentModal.subtitle', 'As a legal guardian, you can grant or withdraw consent for automated wellness tracking at any time.')}
                       </Text>
 
                       <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
@@ -247,15 +248,15 @@ export const ConsentPrivacyModal = ({
               {activeTab === 'data_usage' && (
                 <View>
                   <View style={styles.card}>
-                    <Text style={styles.cardTitle}>📊 What Information We Collect</Text>
+                    <Text style={styles.cardTitle}>📊 {t('consentModal.tabUsage', 'What Information We Collect')}</Text>
                     <View style={styles.dataTagRow}>
-                      <View style={styles.dataTag}><Text style={styles.dataTagText}>Daily Moods</Text></View>
-                      <View style={styles.dataTag}><Text style={styles.dataTagText}>Stress Check-in Responses</Text></View>
-                      <View style={styles.dataTag}><Text style={styles.dataTagText}>Breathing & Game Progress</Text></View>
-                      <View style={styles.dataTag}><Text style={styles.dataTagText}>Completed Activities</Text></View>
+                      <View style={styles.dataTag}><Text style={styles.dataTagText}>{t('consentModal.dailyMoods', 'Daily Moods')}</Text></View>
+                      <View style={styles.dataTag}><Text style={styles.dataTagText}>{t('consentModal.assessments', 'Stress Check-in Responses')}</Text></View>
+                      <View style={styles.dataTag}><Text style={styles.dataTagText}>{t('breathe.title', 'Breathing & Game Progress')}</Text></View>
+                      <View style={styles.dataTag}><Text style={styles.dataTagText}>{t('consentModal.activities', 'Completed Activities')}</Text></View>
                     </View>
 
-                    <Text style={[styles.cardTitle, { marginTop: 16 }]}>🎯 Why We Use This Data</Text>
+                    <Text style={[styles.cardTitle, { marginTop: 16 }]}>🎯 {t('consentModal.tabUsage', 'Why We Use This Data')}</Text>
                     <Text style={styles.cardDesc}>
                       • Early intervention: Discovering stress before it leads to exhaustion or burnout.{"\n"}
                       • Tailored coping: Suggesting breathing, meditation, or journaling matching your mood.{"\n"}
@@ -269,14 +270,14 @@ export const ConsentPrivacyModal = ({
               {activeTab === 'sharing' && (
                 <View>
                   <View style={styles.card}>
-                    <Text style={styles.cardTitle}>🤖 AI Safety & Minimization</Text>
+                    <Text style={styles.cardTitle}>🤖 {t('consentModal.tabSharing', 'AI Safety & Minimization')}</Text>
                     <Text style={styles.cardDesc}>
-                      AlphaCare uses OpenRouter AI for our supportive wellness chatbot. To protect your identity:
+                      {t('consentModal.subtitle', 'AlphaCare uses AI for our supportive wellness chatbot. To protect your identity:')}
                     </Text>
                     <View style={styles.bulletItem}>
                       <Text style={styles.bulletDot}>🛡️</Text>
                       <Text style={styles.bulletText}>
-                        <Text style={{ fontWeight: '700' }}>No Names or Emails Sent:</Text> Prompts are strictly anonymized.
+                        <Text style={{ fontWeight: '700' }}>{t('faceScan.privacyText', 'No Names or Emails Sent:')}</Text> Prompts are strictly anonymized.
                       </Text>
                     </View>
                     <View style={styles.bulletItem}>
@@ -288,7 +289,7 @@ export const ConsentPrivacyModal = ({
                     <View style={styles.bulletItem}>
                       <Text style={styles.bulletDot}>🔐</Text>
                       <Text style={styles.bulletText}>
-                        <Text style={{ fontWeight: '700' }}>Zero Model Training:</Text> Your private conversations are not used to train public models.
+                        <Text style={{ fontWeight: '700' }}>{t('common.profilePrivacy', 'Zero Model Training:')}</Text> Your private conversations are not used to train public models.
                       </Text>
                     </View>
                   </View>
@@ -313,7 +314,7 @@ export const ConsentPrivacyModal = ({
           {/* FOOTER */}
           <View style={styles.footer}>
             <TouchableOpacity style={styles.doneBtn} onPress={onClose}>
-              <Text style={styles.doneBtnText}>Close</Text>
+              <Text style={styles.doneBtnText}>{t('consentModal.close', 'Close')}</Text>
             </TouchableOpacity>
           </View>
         </View>

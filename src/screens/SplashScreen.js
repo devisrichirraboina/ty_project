@@ -10,14 +10,232 @@ import {
   useWindowDimensions,
   Platform,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { supabase } from '../services/supabaseClient';
+import { ROLE_DASHBOARDS, purgeStoredPasswords, storeUserRole, clearAllStaleSessionData } from '../services/authGuard';
+import { consumeGoogleOAuthRole } from '../services/googleAuth';
+import { getApiHost } from '../services/apiConfig';
 
 export const SplashScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const progress = useRef(new Animated.Value(0)).current;
   const contentFade = useRef(new Animated.Value(0)).current;
   const { width } = useWindowDimensions();
 
   useEffect(() => {
+    let isMounted = true;
+    let hasRouted = false;
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (hasRouted && (event === 'SIGNED_OUT' || !session)) {
+        navigation.replace('RoleSelection');
+      }
+    });
+
+
+    // Startup check: verify backend server connectivity
+    (async () => {
+      try {
+        const res = await fetch(`${getApiHost()}/health`, { method: 'GET' }).catch(() => null);
+        if (!res || !res.ok) {
+          console.warn('[Startup] Could not reach the server at', getApiHost());
+        }
+      } catch (e) { }
+    })();
+
+    const openInitialRoute = async () => {
+      try {
+        await purgeStoredPasswords();
+      } catch (error) {
+        console.error('[Auth] Could not remove previously stored plaintext passwords:', error);
+      }
+
+      try {
+        // Check local backend JWT session first so active local users are not wiped
+        let localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+        let localRole = await AsyncStorage.getItem('@alphacare_user_role').catch(() => null);
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          if (!localToken) localToken = window.localStorage.getItem('@alphacare_auth_token');
+          if (!localRole) localRole = window.localStorage.getItem('@alphacare_user_role');
+        }
+        if (localToken && localRole && ROLE_DASHBOARDS[localRole.toLowerCase().trim()]) {
+          const normalizedRole = localRole.toLowerCase().trim();
+          const storedName = await AsyncStorage.getItem('@alphacare_active_user_name').catch(() => null);
+          const storedEmail = await AsyncStorage.getItem('@alphacare_active_user_email').catch(() => null);
+          if (isMounted) {
+            hasRouted = true;
+            if (normalizedRole === 'child') {
+              navigation.replace('ChildDashboard', {
+                name: storedName || 'Friend',
+                childName: storedName || 'Friend',
+                email: storedEmail || '',
+              });
+            } else {
+              navigation.replace(ROLE_DASHBOARDS[normalizedRole]);
+            }
+          }
+          return;
+        }
+
+        // Startup server-side check with getUser() (verifies token with Supabase Auth server)
+        const { data: userData, error: userError } = await supabase.auth.getUser();
+
+        if (userError || !userData?.user) {
+          // Stale, deleted or invalid session: clear all caches and route to RoleSelection
+          await clearAllStaleSessionData();
+          if (isMounted) {
+            hasRouted = true;
+            navigation.replace('RoleSelection');
+          }
+          return;
+        }
+
+        if (userData?.user && isMounted) {
+          const user = userData.user;
+          const requestedRole = await consumeGoogleOAuthRole();
+          let role = '';
+          let userStatus = 'active';
+          let welcomeName = '';
+
+          // Source of truth for role, name, and status: public.profiles table
+          try {
+            const { data: prof } = await supabase
+              .from('profiles')
+              .select('role, full_name, status')
+              .eq('id', user.id)
+              .maybeSingle();
+            if (prof?.role) role = String(prof.role).toLowerCase().trim();
+            if (prof?.full_name) welcomeName = prof.full_name;
+            if (prof?.status) userStatus = prof.status;
+          } catch (profErr) { }
+
+          // Fallback to app_metadata role or user_metadata role
+          if (!role && user.app_metadata?.role) {
+            role = String(user.app_metadata.role).toLowerCase().trim();
+          }
+          if (!role && user.user_metadata?.role) {
+            role = String(user.user_metadata.role).toLowerCase().trim();
+          }
+
+          // Consume Google OAuth requested role if applicable
+          if (!role && requestedRole === 'parent') {
+            const { data: updated, error: updateError } = await supabase.auth.updateUser({
+              data: { role: 'parent' },
+            });
+            if (!updateError && updated?.user) {
+              role = 'parent';
+            }
+          }
+
+          // Fallback checks in role-specific profile tables
+          if (!role) {
+            try {
+              const { data: pData } = await supabase
+                .from('parent_profiles')
+                .select('user_id, full_name')
+                .eq('user_id', user.id)
+                .maybeSingle();
+              if (pData?.user_id) {
+                role = 'parent';
+                if (!welcomeName && pData.full_name) welcomeName = pData.full_name;
+              }
+            } catch (pErr) { }
+          }
+
+          if (!role) {
+            try {
+              const { data: cData } = await supabase
+                .from('counselor_profiles')
+                .select('user_id, full_name, application_status')
+                .eq('user_id', user.id)
+                .maybeSingle();
+              if (cData?.user_id) {
+                role = 'counselor';
+                if (!welcomeName && cData.full_name) welcomeName = cData.full_name;
+                if (cData.application_status) userStatus = cData.application_status;
+              }
+            } catch (cErr) { }
+          }
+
+          // If role is still unknown after profile lookup, ask user to pick role via RoleSelection
+          if (!role) {
+            hasRouted = true;
+            navigation.replace('RoleSelection');
+            return;
+          }
+
+          // Check counselor approval status: If pending, send to CounselorAuth review screen
+          if (role === 'counselor' && (userStatus === 'pending' || userStatus === 'submitted')) {
+            hasRouted = true;
+            navigation.replace('CounselorAuth', { pendingStatus: true });
+            return;
+          }
+
+          await storeUserRole(role);
+          hasRouted = true;
+
+          // Ensure profile row exists for known role
+          if (role === 'child') {
+            const userMeta = user.user_metadata || {};
+            let resolvedChildName = welcomeName || userMeta.full_name || userMeta.name || userMeta.username || (user.email ? user.email.split('@')[0] : 'Friend');
+            let resolvedAge = userMeta.age || 14;
+
+            try {
+              const { data: childProfile } = await supabase
+                .from('child_profiles')
+                .select('name, age')
+                .eq('user_id', user.id)
+                .maybeSingle();
+
+              if (!childProfile) {
+                // Create missing profile row
+                await supabase.from('child_profiles').upsert({
+                  user_id: user.id,
+                  name: resolvedChildName,
+                  age: resolvedAge,
+                }, { onConflict: 'user_id' });
+              } else {
+                resolvedChildName = childProfile.name || resolvedChildName;
+                if (childProfile.age) resolvedAge = childProfile.age;
+              }
+            } catch (cpErr) {
+              console.warn('[SplashScreen] child_profiles lookup note:', cpErr);
+            }
+
+            try {
+              await AsyncStorage.setItem('@alphacare_active_user_email', user.email || '');
+              await AsyncStorage.setItem('@alphacare_active_user_name', resolvedChildName);
+              await AsyncStorage.setItem('@alphacare_active_user_id', user.id);
+            } catch (storageErr) { }
+
+            navigation.replace('ChildDashboard', {
+              name: resolvedChildName,
+              childName: resolvedChildName,
+              username: userMeta.username || (user.email ? user.email.split('@')[0] : ''),
+              email: user.email || '',
+              userId: user.id,
+              age: resolvedAge,
+            });
+            return;
+          }
+
+          navigation.replace(ROLE_DASHBOARDS[role] || 'RoleSelection');
+          return;
+        }
+
+        await consumeGoogleOAuthRole();
+        hasRouted = true;
+        navigation.replace('RoleSelection');
+      } catch (error) {
+        console.error('[Auth] Startup session check failed:', error);
+        await clearAllStaleSessionData();
+        hasRouted = true;
+        navigation.replace('RoleSelection');
+      }
+    };
+
     // Fade in background and branding
     Animated.parallel([
       Animated.timing(fadeAnim, {
@@ -41,9 +259,14 @@ export const SplashScreen = ({ navigation }) => {
       useNativeDriver: false,
     }).start(async ({ finished }) => {
       if (finished) {
-        navigation.replace('RoleSelection');
+        await openInitialRoute();
       }
     });
+
+    return () => {
+      isMounted = false;
+      authListener?.subscription?.unsubscribe();
+    };
   }, [navigation, fadeAnim, progress, contentFade]);
 
   const loaderWidth = Math.min(width * 0.5, 320);
@@ -81,10 +304,10 @@ export const SplashScreen = ({ navigation }) => {
               <View style={styles.brandCard}>
                 <View style={styles.logoRow}>
                   <Text style={styles.logoSparkle}>✨</Text>
-                  <Text style={styles.brandName}>AlphaCare</Text>
+                  <Text style={styles.brandName}>{t('common.appName', 'AlphaCare')}</Text>
                 </View>
                 <Text style={styles.tagline}>
-                  Smaller Worries, Brighter Tomorrows 💜
+                  {t('common.tagline', 'Smaller Worries, Brighter Tomorrows')} 💜
                 </Text>
               </View>
 
@@ -103,7 +326,7 @@ export const SplashScreen = ({ navigation }) => {
                     ]}
                   />
                 </View>
-                <Text style={styles.loadingText}>Opening safe space...</Text>
+                <Text style={styles.loadingText}>{t('auth.openingSafeSpace', 'Opening safe space...')}</Text>
               </View>
             </Animated.View>
           </View>
@@ -153,9 +376,9 @@ const styles = StyleSheet.create({
     marginBottom: 24,
     ...(Platform.OS === 'web'
       ? {
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
-        }
+        backdropFilter: 'blur(12px)',
+        WebkitBackdropFilter: 'blur(12px)',
+      }
       : {}),
   },
   logoRow: {

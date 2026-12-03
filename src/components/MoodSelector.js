@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { COLORS } from '../constants/colors';
 
 // Module M2: Daily Mood Check using emoji-based self-reporting[cite: 1]
 const MOODS = [
-  { label: 'Happy', emoji: '😊' },
-  { label: 'Calm', emoji: '😌' },
-  { label: 'Sad', emoji: '😢' },
-  { label: 'Anxious', emoji: '😰' },
-  { label: 'Angry', emoji: '😠' },
+  { key: 'Happy', label: 'Happy', emoji: '😊' },
+  { key: 'Calm', label: 'Calm', emoji: '😌' },
+  { key: 'Sad', label: 'Sad', emoji: '😢' },
+  { key: 'Anxious', label: 'Anxious', emoji: '😰' },
+  { key: 'Angry', label: 'Angry', emoji: '😠' },
 ];
 
 export const MoodSelector = ({ onSelectMood }) => {
+  const { t } = useTranslation();
   const [selected, setSelected] = useState(0);
 
   const handleSelect = (idx, mood) => {
@@ -21,7 +23,7 @@ export const MoodSelector = ({ onSelectMood }) => {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Daily Mood Check-in</Text>
+      <Text style={styles.title}>{t('dashboard.howAreYouFeeling', 'Daily Mood Check-in')}</Text>
       <View style={styles.moodRow}>
         {MOODS.map((item, idx) => {
           const isSelected = selected === idx;
@@ -32,7 +34,9 @@ export const MoodSelector = ({ onSelectMood }) => {
               onPress={() => handleSelect(idx, item)}
             >
               <Text style={styles.emoji}>{item.emoji}</Text>
-              <Text style={[styles.label, isSelected && styles.selectedLabel]}>{item.label}</Text>
+              <Text style={[styles.label, isSelected && styles.selectedLabel]}>
+                {t(`dashboard.mood${item.key}`, item.label)}
+              </Text>
             </TouchableOpacity>
           );
         })}

@@ -13,9 +13,12 @@ import {
   Switch,
   useWindowDimensions,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
+import { getApiHost } from '../services/apiConfig';
 import { clearUserAuthSession } from '../services/authGuard';
+import { LanguageDropdown } from './LanguageDropdown';
 
 export const ProfilePrivacyView = ({
   userName = 'Friend',
@@ -25,6 +28,7 @@ export const ProfilePrivacyView = ({
   onBackToHome,
   navigation,
 }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
 
@@ -101,12 +105,12 @@ export const ProfilePrivacyView = ({
   ];
 
   const tabs = [
-    { id: 'profile', label: 'Profile & Avatar', icon: '👤' },
-    { id: 'account', label: 'Account Details', icon: '⚙️' },
-    { id: 'privacy', label: 'Privacy & Sharing', icon: '🛡️' },
-    { id: 'security', label: 'Password & Security', icon: '🔒' },
-    { id: 'notifications', label: 'Notification Alerts', icon: '🔔' },
-    { id: 'data', label: 'Data & Safety', icon: '📦' },
+    { id: 'profile', label: t('profile.tabProfile', 'Profile & Avatar'), icon: '👤' },
+    { id: 'account', label: t('profile.tabAccount', 'Account Details'), icon: '⚙️' },
+    { id: 'privacy', label: t('profile.tabPrivacy', 'Privacy & Sharing'), icon: '🛡️' },
+    { id: 'security', label: t('profile.tabSecurity', 'Password & Security'), icon: '🔒' },
+    { id: 'notifications', label: t('profile.tabNotifications', 'Notification Alerts'), icon: '🔔' },
+    { id: 'data', label: t('profile.tabData', 'Data & Safety'), icon: '📦' },
   ];
 
   // Load user details
@@ -122,17 +126,12 @@ export const ProfilePrivacyView = ({
       const { data: { user } } = await supabase.auth.getUser();
       let resolvedPhoto = currentPhotoUrl || null;
 
-      const isCounselorOrParent = user && (
-        user.email === 'veda.siddi@alphacare.com' ||
-        user.email?.toLowerCase().includes('counselor') ||
-        user.user_metadata?.role === 'counselor' ||
-        user.user_metadata?.role === 'parent' ||
-        (activeEmail && user.email && user.email.toLowerCase() !== activeEmail.toLowerCase())
-      );
+      const userRole = user?.app_metadata?.role || user?.user_metadata?.role;
+      const isCounselorOrParent = user && (userRole === 'counselor' || userRole === 'parent' || userRole === 'admin');
 
       if (user && !isCounselorOrParent) {
         const meta = user.user_metadata || {};
-        setName(meta.name || activeName || userName || 'Friend');
+        setName(meta.nickname || meta.name || meta.full_name || activeName || userName || 'Friend');
         setUsername(meta.username || user.email?.split('@')[0] || '');
         setEmail(user.email || activeEmail || '');
         setPhone(meta.phone || '');
@@ -148,11 +147,11 @@ export const ProfilePrivacyView = ({
         if (meta.guardianEmail) setGuardianEmail(meta.guardianEmail);
         if (meta.address) setAddress(meta.address);
       } else {
-        const safeChildName = activeName || (userName && !userName.toLowerCase().includes('veda') ? userName : 'Devisri chirraboina');
-        const safeEmail = activeEmail || 'chirraboinad@gmail.com';
+        const safeChildName = activeName || userName || 'Friend';
+        const safeEmail = activeEmail || '';
         setName(safeChildName);
         setEmail(safeEmail);
-        setUsername(safeEmail.split('@')[0] || 'child_explorer');
+        setUsername(safeEmail ? safeEmail.split('@')[0] : 'friend');
       }
 
       // Load cached profile
@@ -228,13 +227,8 @@ export const ProfilePrivacyView = ({
     try {
       const activeEmail = (await AsyncStorage.getItem('@alphacare_active_user_email')) || email;
       const { data: { user } } = await supabase.auth.getUser();
-      const isCounselorOrParent = user && (
-        user.email === 'veda.siddi@alphacare.com' ||
-        user.email?.toLowerCase().includes('counselor') ||
-        user.user_metadata?.role === 'counselor' ||
-        user.user_metadata?.role === 'parent' ||
-        (activeEmail && user.email && user.email.toLowerCase() !== activeEmail.toLowerCase())
-      );
+      const userRole = user?.app_metadata?.role || user?.user_metadata?.role;
+      const isCounselorOrParent = user && (userRole === 'counselor' || userRole === 'parent' || userRole === 'admin');
 
       const updatedMeta = {
         email: activeEmail,
@@ -247,7 +241,24 @@ export const ProfilePrivacyView = ({
       };
 
       if (user && !isCounselorOrParent) {
-        await supabase.auth.updateUser({ data: updatedMeta });
+        await supabase.auth.updateUser({ data: { ...updatedMeta, nickname: name.trim() } });
+      } else {
+        try {
+          let localToken = await AsyncStorage.getItem('@alphacare_auth_token');
+          if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            localToken = window.localStorage.getItem('@alphacare_auth_token');
+          }
+          if (localToken) {
+            await fetch(`${getApiHost()}/api/user/profile`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${localToken}`,
+              },
+              body: JSON.stringify({ name: name.trim(), nickname: name.trim() }),
+            }).catch(() => null);
+          }
+        } catch (e) { }
       }
 
       await AsyncStorage.setItem('@alphacare_child_profile_settings', JSON.stringify(updatedMeta));
@@ -487,22 +498,25 @@ export const ProfilePrivacyView = ({
         <View style={styles.topBarLeft}>
           {onBackToHome && (
             <TouchableOpacity style={styles.backBtn} onPress={onBackToHome} activeOpacity={0.8}>
-              <Text style={styles.backBtnText}>← Back to Dashboard</Text>
+              <Text style={styles.backBtnText}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
             </TouchableOpacity>
           )}
           <View>
-            <Text style={styles.pageTitle}>Profile & Privacy Sanctuary 💜</Text>
+            <Text style={styles.pageTitle}>{t('profile.title', 'Profile & Privacy Sanctuary 💜')}</Text>
             <Text style={styles.pageSubtitle}>
-              Manage your personal avatar, account safety, child privacy controls, and notifications.
+              {t('profile.subtitle', 'Manage your personal avatar, account safety, child privacy controls, and notifications.')}
             </Text>
           </View>
         </View>
 
-        <View style={styles.safetyStatusBadge}>
-          <Text style={{ fontSize: 16 }}>🛡️</Text>
-          <View>
-            <Text style={styles.safetyStatusTitle}>Verified Child Account</Text>
-            <Text style={styles.safetyStatusSub}>COPPA & Privacy Protected</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <LanguageDropdown variant="compact" />
+          <View style={styles.safetyStatusBadge}>
+            <Text style={{ fontSize: 16 }}>🛡️</Text>
+            <View>
+              <Text style={styles.safetyStatusTitle}>{t('profile.verifiedChild', 'Verified Child Account')}</Text>
+              <Text style={styles.safetyStatusSub}>{t('profile.privacyProtected', 'COPPA & Privacy Protected')}</Text>
+            </View>
           </View>
         </View>
       </View>
@@ -599,7 +613,7 @@ export const ProfilePrivacyView = ({
         {isLoading ? (
           <View style={styles.loadingState}>
             <ActivityIndicator size="large" color="#8B5CF6" />
-            <Text style={styles.loadingText}>Loading your preferences...</Text>
+            <Text style={styles.loadingText}>{t('common.loading', 'Loading your preferences...')}</Text>
           </View>
         ) : (
           <>
@@ -608,22 +622,22 @@ export const ProfilePrivacyView = ({
               <View style={styles.sectionCard}>
                 <View style={styles.sectionHeaderRow}>
                   <View>
-                    <Text style={styles.sectionTitle}>👤 Personal Profile & Avatar</Text>
-                    <Text style={styles.sectionSubtitle}>Choose how you appear in your AlphaCare sanctuary</Text>
+                    <Text style={styles.sectionTitle}>👤 {t('profile.tabProfile', 'Personal Profile & Avatar')}</Text>
+                    <Text style={styles.sectionSubtitle}>{t('profile.subtitle', 'Choose how you appear in your AlphaCare sanctuary')}</Text>
                   </View>
                   <TouchableOpacity
                     style={[styles.saveBtnTop, isSaving && { opacity: 0.6 }]}
                     onPress={handleSaveProfile}
                     disabled={isSaving}
                   >
-                    {isSaving ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={styles.saveBtnTopText}>Save Changes 💾</Text>}
+                    {isSaving ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={styles.saveBtnTopText}>{t('profile.saveChanges', 'Save Changes 💾')}</Text>}
                   </TouchableOpacity>
                 </View>
 
                 {/* Form fields in grid */}
                 <View style={styles.formGrid}>
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Display Name <Text style={{ color: '#EF4444' }}>*</Text></Text>
+                    <Text style={styles.fieldLabel}>{t('profile.fullName', 'Display Name')} <Text style={{ color: '#EF4444' }}>*</Text></Text>
                     <TextInput
                       style={styles.textInput}
                       value={name}
@@ -631,11 +645,11 @@ export const ProfilePrivacyView = ({
                       placeholder="Your friendly name"
                       placeholderTextColor="#94A3B8"
                     />
-                    <Text style={styles.fieldHint}>This is what AlphaBuddy and counselors call you.</Text>
+                    <Text style={styles.fieldHint}>{t('profile.fullName', 'This is what AlphaBuddy and counselors call you.')}</Text>
                   </View>
 
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Age</Text>
+                    <Text style={styles.fieldLabel}>{t('profile.age', 'Age')}</Text>
                     <TextInput
                       style={styles.textInput}
                       value={age}
@@ -644,12 +658,12 @@ export const ProfilePrivacyView = ({
                       keyboardType="numeric"
                       placeholderTextColor="#94A3B8"
                     />
-                    <Text style={styles.fieldHint}>Helps tailor wellness exercises appropriately.</Text>
+                    <Text style={styles.fieldHint}>{t('profile.subtitle', 'Helps tailor wellness exercises appropriately.')}</Text>
                   </View>
                 </View>
 
                 <View style={styles.fieldBlock}>
-                  <Text style={styles.fieldLabel}>My Daily Tagline / Bio</Text>
+                  <Text style={styles.fieldLabel}>{t('profile.bio', 'My Daily Tagline / Bio')}</Text>
                   <TextInput
                     style={[styles.textInput, { height: 80, textAlignVertical: 'top', paddingTop: 10 }]}
                     value={bio}
@@ -662,7 +676,7 @@ export const ProfilePrivacyView = ({
                 </View>
 
                 <View style={styles.fieldBlock}>
-                  <Text style={styles.fieldLabel}>Favorite Calming Activity</Text>
+                  <Text style={styles.fieldLabel}>{t('profile.favoriteActivity', 'Favorite Calming Activity')}</Text>
                   <View style={styles.chipRow}>
                     {activityOptions.map((act) => (
                       <TouchableOpacity
@@ -680,8 +694,8 @@ export const ProfilePrivacyView = ({
 
                 {/* Avatar Picker Grid */}
                 <View style={[styles.fieldBlock, { marginTop: 15 }]}>
-                  <Text style={styles.fieldLabel}>Choose an Illustrated Avatar</Text>
-                  <Text style={styles.fieldHint}>Pick an emoji companion for your AlphaCare profile:</Text>
+                  <Text style={styles.fieldLabel}>{t('profile.chooseAvatar', 'Choose an Illustrated Avatar')}</Text>
+                  <Text style={styles.fieldHint}>{t('profile.chooseAvatar', 'Pick an emoji companion for your AlphaCare profile:')}</Text>
                   <View style={styles.avatarGrid}>
                     {avatarOptions.map((av) => {
                       const isSelected = avatar === av.emoji && !customPhotoUrl;
@@ -710,7 +724,7 @@ export const ProfilePrivacyView = ({
                   onPress={handleSaveProfile}
                   disabled={isSaving}
                 >
-                  {isSaving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primarySaveBtnText}>Save Profile Preferences ✨</Text>}
+                  {isSaving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primarySaveBtnText}>{t('profile.saveProfilePreferences', 'Save Profile Preferences ✨')}</Text>}
                 </TouchableOpacity>
               </View>
             )}
@@ -720,34 +734,34 @@ export const ProfilePrivacyView = ({
               <View style={styles.sectionCard}>
                 <View style={styles.sectionHeaderRow}>
                   <View>
-                    <Text style={styles.sectionTitle}>⚙️ Account Details & Linked Contacts</Text>
-                    <Text style={styles.sectionSubtitle}>Manage username, email, and family connection</Text>
+                    <Text style={styles.sectionTitle}>⚙️ {t('profile.accountDetailsTitle', 'Account Details & Linked Contacts')}</Text>
+                    <Text style={styles.sectionSubtitle}>{t('profile.accountDetailsSub', 'Manage username, email, and family connection')}</Text>
                   </View>
                   <TouchableOpacity
                     style={[styles.saveBtnTop, isSaving && { opacity: 0.6 }]}
                     onPress={handleSaveAccount}
                     disabled={isSaving}
                   >
-                    {isSaving ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={styles.saveBtnTopText}>Save Changes 💾</Text>}
+                    {isSaving ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={styles.saveBtnTopText}>{t('profile.saveChanges', 'Save Changes 💾')}</Text>}
                   </TouchableOpacity>
                 </View>
 
                 <View style={styles.formGrid}>
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Username</Text>
+                    <Text style={styles.fieldLabel}>{t('profile.usernameLabel', 'Username')}</Text>
                     <TextInput
                       style={styles.textInput}
                       value={username}
                       onChangeText={setUsername}
-                      placeholder="e.g. devisri_happy"
+                      placeholder="e.g. happy_explorer"
                       autoCapitalize="none"
                       placeholderTextColor="#94A3B8"
                     />
-                    <Text style={styles.fieldHint}>Unique username for sign-in and buddy sharing.</Text>
+                    <Text style={styles.fieldHint}>{t('profile.usernameHint', 'Unique username for sign-in and buddy sharing.')}</Text>
                   </View>
 
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Account Email (Login ID)</Text>
+                    <Text style={styles.fieldLabel}>{t('profile.emailLabel', 'Account Email (Login ID)')}</Text>
                     <View style={styles.disabledInputWrapper}>
                       <TextInput
                         style={[styles.textInput, { backgroundColor: '#F8FAFC', color: '#64748B' }]}
@@ -755,16 +769,16 @@ export const ProfilePrivacyView = ({
                         editable={false}
                       />
                       <View style={styles.verifiedChip}>
-                        <Text style={styles.verifiedChipText}>✓ Verified</Text>
+                        <Text style={styles.verifiedChipText}>{t('profile.verified', '✓ Verified')}</Text>
                       </View>
                     </View>
-                    <Text style={styles.fieldHint}>Managed via Supabase secure authentication.</Text>
+                    <Text style={styles.fieldHint}>{t('profile.emailHint', 'Managed via Supabase secure authentication.')}</Text>
                   </View>
                 </View>
 
                 <View style={styles.formGrid}>
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Contact Phone (Optional)</Text>
+                    <Text style={styles.fieldLabel}>{t('profile.phoneLabel', 'Contact Phone (Optional)')}</Text>
                     <TextInput
                       style={styles.textInput}
                       value={phone}
@@ -776,7 +790,7 @@ export const ProfilePrivacyView = ({
                   </View>
 
                   <View style={styles.fieldBlock}>
-                    <Text style={styles.fieldLabel}>Linked Guardian Name</Text>
+                    <Text style={styles.fieldLabel}>{t('profile.guardianNameLabel', 'Linked Guardian Name')}</Text>
                     <TextInput
                       style={styles.textInput}
                       value={guardianName}
@@ -788,7 +802,7 @@ export const ProfilePrivacyView = ({
                 </View>
 
                 <View style={styles.fieldBlock}>
-                  <Text style={styles.fieldLabel}>Linked Guardian Email</Text>
+                  <Text style={styles.fieldLabel}>{t('profile.guardianEmailLabel', 'Linked Guardian Email')}</Text>
                   <TextInput
                     style={styles.textInput}
                     value={guardianEmail}
@@ -798,7 +812,7 @@ export const ProfilePrivacyView = ({
                     keyboardType="email-address"
                     placeholderTextColor="#94A3B8"
                   />
-                  <Text style={styles.fieldHint}>Used only for monthly wellness summaries if enabled in Privacy settings.</Text>
+                  <Text style={styles.fieldHint}>{t('profile.guardianEmailHint', 'Used only for monthly wellness summaries if enabled in Privacy settings.')}</Text>
                 </View>
 
                 <TouchableOpacity
@@ -806,7 +820,7 @@ export const ProfilePrivacyView = ({
                   onPress={handleSaveAccount}
                   disabled={isSaving}
                 >
-                  {isSaving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primarySaveBtnText}>Save Account Information 💜</Text>}
+                  {isSaving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primarySaveBtnText}>{t('profile.accountSavedToast', 'Save Account Information 💜')}</Text>}
                 </TouchableOpacity>
               </View>
             )}

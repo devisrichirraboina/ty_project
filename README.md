@@ -25,11 +25,11 @@ AlphaCare is an integrated full-stack cross-platform application designed for ch
 
 ## 3. Environment Variables Configuration
 
-Copy `.env.example` to `.env` in both root and `backend/` directories.
+Copy the root `.env.example` to the project root and `backend/.env.example` to `backend/.env`.
 
 ```bash
 cp .env.example .env
-cp .env.example backend/.env
+cp backend/.env.example backend/.env
 ```
 
 ### Client (`.env` in Root)
@@ -47,10 +47,22 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 OPENROUTER_API_KEY=your_openrouter_api_key_here
 OPENROUTER_MODEL=openrouter/free
 GEMINI_API_KEY=your_gemini_api_key_here
+JWT_SECRET=use-a-long-random-secret
+TWILIO_ACCOUNT_SID=your_twilio_account_sid
+TWILIO_AUTH_TOKEN=your_twilio_auth_token
+TWILIO_PHONE_NUMBER=your_twilio_phone_number
 ALLOWED_ORIGINS=http://localhost:8081,http://localhost:19006,http://localhost:3000
 ```
 
-> **Security Notice**: All sensitive API keys (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `FCM_SERVER_KEY`) MUST remain backend-only. Never expose them to public client bundles.
+> **Security Notice**: Keep Twilio, AI, JWT, and other private credentials in `backend/.env` only. Never expose them with an `EXPO_PUBLIC_` prefix. Passwords are never saved in browser/device storage; backend-local account passwords use scrypt hashes. Previously stored local plaintext passwords are removed on app startup, and legacy backend records are migrated to hashes on first use.
+
+### Google Sign-In and SMS Verification
+
+Enable the Google provider under Supabase **Authentication → Providers**, and add the app's web URL and `alphacare://auth/callback` to the Supabase redirect URL allow-list. Google Cloud must use the Supabase callback URL shown in the provider setup.
+
+SMS verification sends a server-generated code using the Twilio values above. Codes expire after 10 minutes, are single-use, and have resend/attempt limits. Phone registration currently accepts Indian mobile numbers (`+91`). OTP challenges and rate limits are held in backend memory for local development; use Twilio Verify or a shared persistent store before deploying multiple backend instances.
+
+Admin access is separate from regular registration: provision the admin user's `app_metadata.role` as `admin` through a trusted Supabase admin process. Do not assign admin through client-side user metadata or use a shared hard-coded admin password.
 
 ---
 
@@ -113,7 +125,7 @@ npx expo start
   3. Conduct 1-on-1 chat and schedule appointment check-ins.
   4. Document clinical session notes and formal referrals.
 - **Admin**:
-  1. Login via `admin@alphacare.com`.
+  1. Sign in with an account whose `app_metadata.role` was provisioned as `admin` through a trusted Supabase admin process.
   2. View platform-wide aggregated telemetry and stress distribution.
   3. Approve or reject registered counselors.
 
@@ -143,5 +155,33 @@ npx expo start
 | :--- | :--- | :--- |
 | `Network request failed` | Backend not running or wrong IP on Android emulator | Ensure `npm start` is active in `backend/`. For Android emulator, use `http://10.0.2.2:3000`. For Web/iOS use `http://localhost:3000` or configure `EXPO_PUBLIC_BACKEND_URL`. |
 | OpenRouter fallback active | Missing or invalid `OPENROUTER_API_KEY` | Set valid key in `backend/.env`. The system provides an instant safe empathetic fallback so it never crashes. |
-| Counselor shows unapproved | Admin approval required | Log in as `admin@alphacare.com` and click "Approve Doctor". |
+| Counselor shows unapproved | Admin approval required | Sign in with a separately provisioned administrator account and approve the counselor. |
 | Database query forbidden | Missing authorization token | Ensure you are logged in; all protected endpoints verify Bearer tokens server-side. |
+
+## Production Deployment Checklist
+
+### 1. Backend Deployment (Render / Railway)
+- **Runtime**: Node.js 20+
+- **Build Command**: `npm install`
+- **Start Command**: `node server.js`
+- **Environment Variables (Required)**:
+  - `PORT`: Server port (e.g. `3000` or dynamically assigned)
+  - `NODE_ENV`: Set to `production`
+  - `JWT_SECRET`: High-entropy random secret key (required in production; server will fail to start if missing)
+  - `JWT_EXPIRES_IN`: Session token lifetime (default `1h`)
+  - `ALLOWED_ORIGINS`: Comma-separated list of permitted web origins (e.g. `https://alphacare.vercel.app`)
+  - `EXPO_PUBLIC_SUPABASE_URL`: Supabase project URL
+  - `EXPO_PUBLIC_SUPABASE_ANON_KEY`: Supabase anon public key
+  - `GEMINI_API_KEY`: Google Gemini API key for AI assistant
+  - `TWILIO_ACCOUNT_SID`: (Optional) Twilio SID for SMS OTP
+  - `TWILIO_AUTH_TOKEN`: (Optional) Twilio token
+  - `TWILIO_PHONE_NUMBER`: (Optional) Twilio sender phone number
+
+### 2. Frontend Web Deployment (Vercel)
+- **Framework Preset**: Other / Expo Web
+- **Build Command**: `npx expo export -p web`
+- **Output Directory**: `dist`
+- **Environment Variables (Required)**:
+  - `EXPO_PUBLIC_SUPABASE_URL`: Supabase project URL
+  - `EXPO_PUBLIC_SUPABASE_ANON_KEY`: Supabase anon public key
+  - `EXPO_PUBLIC_BACKEND_URL`: URL of deployed backend on Render/Railway

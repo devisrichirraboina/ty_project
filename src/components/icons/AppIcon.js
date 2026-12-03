@@ -35,6 +35,15 @@ export const AppIcon = ({
           </>
         );
 
+      case 'menu':
+        return (
+          <>
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </>
+        );
+
       case 'camera':
       case 'face-scan':
         return (
@@ -374,6 +383,24 @@ export const AppIcon = ({
           <>
             <path d="M12 2l2.4 2.4 3.4-.2 1.3 3.1 3.2 1.3-.2 3.4 2.4 2.4-2.4 2.4.2 3.4-3.2 1.3-1.3 3.1-3.4-.2L12 22l-2.4-2.4-3.4.2-1.3-3.1-3.2-1.3.2-3.4L0 12l2.4-2.4-.2-3.4 3.2-1.3 1.3-3.1 3.4.2z" />
             <polyline points="9 12 11 14 15 10" />
+          </>
+        );
+
+      case 'trash':
+      case 'delete':
+        return (
+          <>
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          </>
+        );
+
+      case 'save':
+        return (
+          <>
+            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+            <polyline points="17 21 17 13 7 13 7 21" />
+            <polyline points="7 3 7 8 15 8" />
           </>
         );
 

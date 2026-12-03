@@ -6,8 +6,11 @@ import {
   TouchableOpacity,
   ScrollView,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 
 export const CalmMemoryScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const items = ['🌸', '🌸', '🌤️', '🌤️', '🦋', '🦋', '⭐', '⭐', '🍃', '🍃', '🌈', '🌈', '🧸', '🧸', '💜', '💜'];
 
   const [cards, setCards] = useState([]);
@@ -105,8 +108,9 @@ export const CalmMemoryScreen = ({ navigation }) => {
           }}
           activeOpacity={0.7}
         >
-          <Text style={styles.backButton}>← Back</Text>
+          <Text style={styles.backButton}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
         </TouchableOpacity>
+        <LanguageDropdown variant="compact" />
       </View>
 
       {/* Content */}
@@ -115,23 +119,23 @@ export const CalmMemoryScreen = ({ navigation }) => {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={true}
       >
-        <Text style={styles.title}>Calm Memory 🧠</Text>
+        <Text style={styles.title}>{t('games.calmMemoryTitle', 'Calm Memory 🧠')}</Text>
         <Text style={styles.subtitle}>
-          Flip cards and find matching pairs at your own pace.
+          {t('games.calmMemorySub', 'Flip cards and find matching pairs at your own pace.')}
         </Text>
 
         {/* Stats */}
         <View style={styles.stats}>
           <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Moves</Text>
+            <Text style={styles.statLabel}>{t('games.moves', 'Moves')}</Text>
             <Text style={styles.statValue}>{moves}</Text>
           </View>
           <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Time</Text>
+            <Text style={styles.statLabel}>{t('games.time', 'Time')}</Text>
             <Text style={styles.statValue}>{formatTime(elapsedTime)}</Text>
           </View>
           <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Progress</Text>
+            <Text style={styles.statLabel}>{t('games.progress', 'Progress')}</Text>
             <Text style={styles.statValue}>
               {Object.keys(matched).length / 2}/{cards.length / 2}
             </Text>
@@ -164,17 +168,17 @@ export const CalmMemoryScreen = ({ navigation }) => {
           <View style={styles.completionMessage}>
             <Text style={styles.completionEmoji}>🌸</Text>
             <Text style={styles.completionTitle}>
-              Great focus!
+              {t('games.greatFocus', 'Great focus!')}
             </Text>
             <Text style={styles.completionText}>
-              You completed the activity in {moves} moves and {formatTime(elapsedTime)}.
+              {t('games.memoryComplete', { moves, time: formatTime(elapsedTime), defaultValue: `You completed the activity in ${moves} moves and ${formatTime(elapsedTime)}.` })}
             </Text>
             <TouchableOpacity
               style={styles.playAgainButton}
               onPress={resetGame}
               activeOpacity={0.85}
             >
-              <Text style={styles.playAgainButtonText}>Play Again 🎮</Text>
+              <Text style={styles.playAgainButtonText}>{t('games.playAgain', 'Play Again 🎮')}</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -186,14 +190,14 @@ export const CalmMemoryScreen = ({ navigation }) => {
             onPress={resetGame}
             activeOpacity={0.85}
           >
-            <Text style={styles.resetButtonText}>Reset Game 🔄</Text>
+            <Text style={styles.resetButtonText}>{t('games.resetGame', 'Reset Game 🔄')}</Text>
           </TouchableOpacity>
         )}
 
         <View style={styles.tipBox}>
-          <Text style={styles.tipTitle}>💡 Tip:</Text>
+          <Text style={styles.tipTitle}>{t('games.tipLabel', '💡 Tip:')}</Text>
           <Text style={styles.tipText}>
-            Try to remember where each card is. You don't need to rush—take your time!
+            {t('games.memoryTip', "Try to remember where each card is. You don't need to rush—take your time!")}
           </Text>
         </View>
       </ScrollView>

@@ -9,9 +9,12 @@ import {
   useWindowDimensions,
   Platform,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { ChildSidebar } from '../components/ChildSidebar';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 
 export const BreatheWithMeScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const [isActive, setIsActive] = useState(false);
   const [phase, setPhase] = useState('ready'); // ready, inhale, hold, exhale, complete
@@ -38,7 +41,7 @@ export const BreatheWithMeScreen = ({ navigation }) => {
       if (ctx.state === 'suspended') ctx.resume();
 
       if (oscillatorRef.current) {
-        try { oscillatorRef.current.stop(); } catch (e) {}
+        try { oscillatorRef.current.stop(); } catch (e) { }
       }
 
       if (type === 'off') {
@@ -86,7 +89,7 @@ export const BreatheWithMeScreen = ({ navigation }) => {
   React.useEffect(() => {
     return () => {
       if (oscillatorRef.current) {
-        try { oscillatorRef.current.stop(); } catch (e) {}
+        try { oscillatorRef.current.stop(); } catch (e) { }
       }
     };
   }, []);
@@ -206,11 +209,11 @@ export const BreatheWithMeScreen = ({ navigation }) => {
   }, [seconds, isActive, scaleAnim, bearAnim]);
 
   const getPhaseText = () => {
-    if (phase === 'ready') return 'Ready?';
-    if (phase === 'inhale') return 'Inhale';
-    if (phase === 'hold') return 'Hold';
-    if (phase === 'exhale') return 'Exhale';
-    if (phase === 'complete') return 'Complete!';
+    if (phase === 'ready') return t('breathe.ready', 'Ready?');
+    if (phase === 'inhale') return t('breathe.inhale', 'Breathe in slowly...');
+    if (phase === 'hold') return t('breathe.hold', 'Hold gently...');
+    if (phase === 'exhale') return t('breathe.exhale', 'Breathe out slowly...');
+    if (phase === 'complete') return t('breathe.wellDone', 'Well done!');
     return '';
   };
 
@@ -242,13 +245,7 @@ export const BreatheWithMeScreen = ({ navigation }) => {
 
   return (
     <View style={styles.appContainer}>
-      {isDesktop && (
-        <ChildSidebar
-          activeTab="Breathe With Me"
-          navigation={navigation}
-        />
-      )}
-
+      {/* Full-screen Focus Mode: Sidebar Hidden */}
       <View style={styles.mainArea}>
         {/* Header */}
         <View style={styles.header}>
@@ -262,232 +259,232 @@ export const BreatheWithMeScreen = ({ navigation }) => {
             }}
             activeOpacity={0.8}
           >
-            <Text style={styles.backButton}>← Back</Text>
+            <Text style={styles.backButton}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
           </TouchableOpacity>
 
-        <View>
-          <Text style={styles.headerSmall}>BREATHING EXERCISE</Text>
-          <Text style={styles.headerTitle}>Breathe With Me 🌸</Text>
-        </View>
-      </View>
-
-      {/* Content */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={true}
-      >
-        {/* Intro Message */}
-        {phase === 'ready' && !isActive && (
-          <View style={styles.introCard}>
-            <Text style={styles.introEmoji}>🌸</Text>
-            <Text style={styles.introTitle}>Let's breathe together</Text>
-            <Text style={styles.introText}>
-              Take a 1-minute guided breathing break. Follow the bear's gentle movements and breathe at your own pace.
-            </Text>
+          <View style={{ flex: 1, marginHorizontal: 12 }}>
+            <Text style={styles.headerSmall}>{t('breathe.badge', 'BREATHING EXERCISE')}</Text>
+            <Text style={styles.headerTitle}>{t('breathe.title', 'Breathe With Me 🌸')}</Text>
           </View>
-        )}
-
-        {/* Ambient Meditation Music Selector */}
-        <View style={{
-          width: contentWidth,
-          alignSelf: 'center',
-          backgroundColor: '#FFFFFF',
-          borderRadius: 20,
-          padding: 16,
-          marginBottom: 16,
-          borderWidth: 1.5,
-          borderColor: '#EDE9FE',
-          shadowColor: '#7C3AED',
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: 0.05,
-          shadowRadius: 10,
-        }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={{ fontSize: 16 }}>🎵</Text>
-              <Text style={{ fontSize: 13, fontWeight: '800', color: '#26345D' }}>Meditation Soundscape</Text>
-            </View>
-            <Text style={{ fontSize: 11, fontWeight: '700', color: isPlayingMusic ? '#16A34A' : '#64748B' }}>
-              {isPlayingMusic ? '● Sound Playing' : '○ Sound Muted'}
-            </Text>
-          </View>
-
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {[
-              { key: 'rain', label: 'Gentle Rain 🌧️' },
-              { key: 'forest', label: 'Forest Birds 🌲' },
-              { key: 'waves', label: 'Ocean Waves 🌊' },
-              { key: 'chimes', label: 'Zen Chimes 🔔' },
-              { key: 'off', label: 'Mute Sound 🔇' },
-            ].map((snd) => {
-              const active = selectedMusic === snd.key;
-              return (
-                <TouchableOpacity
-                  key={snd.key}
-                  onPress={() => toggleMusic(snd.key)}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 7,
-                    borderRadius: 12,
-                    backgroundColor: active ? '#7C3AED' : '#FAF5FF',
-                    borderWidth: 1,
-                    borderColor: active ? '#7C3AED' : '#DDD6FE',
-                  }}
-                >
-                  <Text style={{
-                    fontSize: 12,
-                    fontWeight: '800',
-                    color: active ? '#FFFFFF' : '#6D28D9',
-                  }}>
-                    {snd.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          <LanguageDropdown variant="compact" />
         </View>
 
-        {/* Main Breathing Card */}
-        <View style={[styles.breathingCard, { width: contentWidth, alignSelf: 'center' }]}>
-          {/* Teddy Bear & Breathing Circle */}
-          <View style={styles.animationContainer}>
-            {/* Breathing Circle Background */}
-            <Animated.View
-              style={[styles.breathingCircle, animatedCircleStyle]}
-            />
-
-            {/* Teddy Bear */}
-            <Animated.View
-              style={[styles.bearContainer, animatedBearStyle]}
-            >
-              <Text style={styles.bearEmoji}>🧸</Text>
-            </Animated.View>
-          </View>
-
-          {/* Breathing Phase Indicator */}
-          <Text style={[styles.phaseText, { color: getPhaseColor() }]}>
-            {getPhaseText()}
-          </Text>
-
-          {/* Timer Display */}
-          <View style={styles.timerContainer}>
-            <Text style={styles.elapsedTime}>{formatTime(seconds)}</Text>
-            <Text style={styles.totalTime}>/ {formatTime(TOTAL_SESSION)}</Text>
-          </View>
-
-          {/* Progress Bar */}
-          <View style={styles.progressBar}>
-            <View
-              style={[
-                styles.progressFill,
-                {
-                  width: `${(seconds / TOTAL_SESSION) * 100}%`,
-                },
-              ]}
-            />
-          </View>
-
-          {/* Session Stats */}
-          <View style={styles.statsRow}>
-            <View style={styles.statItem}>
-              <Text style={styles.statLabel}>Progress</Text>
-              <Text style={styles.statValue}>{Math.floor((seconds / TOTAL_SESSION) * 100)}%</Text>
-            </View>
-            <View style={styles.statItem}>
-              <Text style={styles.statLabel}>Cycles</Text>
-              <Text style={styles.statValue}>{Math.floor(seconds / 12)}</Text>
-            </View>
-            <View style={styles.statItem}>
-              <Text style={styles.statLabel}>Breaths</Text>
-              <Text style={styles.statValue}>{Math.floor(seconds / 4)}</Text>
-            </View>
-          </View>
-
-          {/* Controls */}
-          <View style={styles.controls}>
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                isActive && styles.primaryButtonActive,
-              ]}
-              onPress={() => {
-                if (!isActive && phase !== 'complete') {
-                  setIsActive(true);
-                  if (phase === 'ready') {
-                    setPhase('inhale');
-                  }
-                } else if (isActive) {
-                  setIsActive(false);
-                }
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.primaryButtonText}>
-                {isActive ? '⏸️ Pause' : phase === 'complete' ? '✨ Done' : '▶️ Start'}
+        {/* Content */}
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={true}
+        >
+          {/* Intro Message */}
+          {phase === 'ready' && !isActive && (
+            <View style={styles.introCard}>
+              <Text style={styles.introEmoji}>🌸</Text>
+              <Text style={styles.introTitle}>{t('breathe.introTitle', "Let's breathe together")}</Text>
+              <Text style={styles.introText}>
+                {t('breathe.introSub', "Take a 1-minute guided breathing break. Follow the bear's gentle movements and breathe at your own pace.")}
               </Text>
-            </TouchableOpacity>
+            </View>
+          )}
 
-            <TouchableOpacity
-              style={styles.secondaryButton}
-              onPress={() => {
-                setIsActive(false);
-                setSeconds(0);
-                setPhase('ready');
-              }}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.secondaryButtonText}>🔄 Reset</Text>
-            </TouchableOpacity>
+          {/* Ambient Meditation Music Selector */}
+          <View style={{
+            width: contentWidth,
+            alignSelf: 'center',
+            backgroundColor: '#FFFFFF',
+            borderRadius: 20,
+            padding: 16,
+            marginBottom: 16,
+            borderWidth: 1.5,
+            borderColor: '#EDE9FE',
+            shadowColor: '#7C3AED',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 0.05,
+            shadowRadius: 10,
+          }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={{ fontSize: 16 }}>🎵</Text>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#26345D' }}>{t('breathe.soundscapeTitle', 'Meditation Soundscape')}</Text>
+              </View>
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isPlayingMusic ? '#16A34A' : '#64748B' }}>
+                {isPlayingMusic ? t('breathe.soundPlaying', '● Sound Playing') : t('breathe.soundMuted', '○ Sound Muted')}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {[
+                { key: 'rain', label: t('breathe.sndRain', 'Gentle Rain 🌧️') },
+                { key: 'forest', label: t('breathe.sndForest', 'Forest Birds 🌲') },
+                { key: 'waves', label: t('breathe.sndWaves', 'Ocean Waves 🌊') },
+                { key: 'chimes', label: t('breathe.sndChimes', 'Zen Chimes 🔔') },
+                { key: 'off', label: t('breathe.sndMute', 'Mute Sound 🔇') },
+              ].map((snd) => {
+                const active = selectedMusic === snd.key;
+                return (
+                  <TouchableOpacity
+                    key={snd.key}
+                    onPress={() => toggleMusic(snd.key)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 12,
+                      backgroundColor: active ? '#7C3AED' : '#FAF5FF',
+                      borderWidth: 1,
+                      borderColor: active ? '#7C3AED' : '#DDD6FE',
+                    }}
+                  >
+                    <Text style={{
+                      fontSize: 12,
+                      fontWeight: '800',
+                      color: active ? '#FFFFFF' : '#6D28D9',
+                    }}>
+                      {snd.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
-        </View>
 
-        {/* Completion Message */}
-        {phase === 'complete' && (
-          <View style={[styles.completionCard, { width: contentWidth, alignSelf: 'center', marginTop: 20 }]}>
-            <Text style={styles.completionEmoji}>💜</Text>
-            <Text style={styles.completionTitle}>Beautiful breathing!</Text>
-            <Text style={styles.completionText}>
-              You completed a full minute of mindful breathing. Notice how calm you feel.
+          {/* Main Breathing Card */}
+          <View style={[styles.breathingCard, { width: contentWidth, alignSelf: 'center' }]}>
+            {/* Teddy Bear & Breathing Circle */}
+            <View style={styles.animationContainer}>
+              {/* Breathing Circle Background */}
+              <Animated.View
+                style={[styles.breathingCircle, animatedCircleStyle]}
+              />
+
+              {/* Teddy Bear */}
+              <Animated.View
+                style={[styles.bearContainer, animatedBearStyle]}
+              >
+                <Text style={styles.bearEmoji}>🧸</Text>
+              </Animated.View>
+            </View>
+
+            {/* Breathing Phase Indicator */}
+            <Text style={[styles.phaseText, { color: getPhaseColor() }]}>
+              {getPhaseText()}
             </Text>
-            <Text style={styles.completionSubtext}>Take a moment. You did great! ✨</Text>
-          </View>
-        )}
 
-        {/* Breathing Guide */}
-        <View style={[styles.guideCard, { width: contentWidth, alignSelf: 'center', marginTop: 28 }]}>
-          <Text style={styles.guideTitle}>How Breathing Works</Text>
+            {/* Timer Display */}
+            <View style={styles.timerContainer}>
+              <Text style={styles.elapsedTime}>{formatTime(seconds)}</Text>
+              <Text style={styles.totalTime}>/ {formatTime(TOTAL_SESSION)}</Text>
+            </View>
 
-          <View style={styles.guideStep}>
-            <Text style={styles.stepIcon}>🔵</Text>
-            <View style={styles.stepContent}>
-              <Text style={styles.stepTitle}>Inhale (4 seconds)</Text>
-              <Text style={styles.stepText}>Breathe in slowly through your nose. Watch the bear expand.</Text>
+            {/* Progress Bar */}
+            <View style={styles.progressBar}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    width: `${(seconds / TOTAL_SESSION) * 100}%`,
+                  },
+                ]}
+              />
+            </View>
+
+            {/* Session Stats */}
+            <View style={styles.statsRow}>
+              <View style={styles.statItem}>
+                <Text style={styles.statLabel}>{t('breathe.statProgress', 'Progress')}</Text>
+                <Text style={styles.statValue}>{Math.floor((seconds / TOTAL_SESSION) * 100)}%</Text>
+              </View>
+              <View style={styles.statItem}>
+                <Text style={styles.statLabel}>{t('breathe.statCycles', 'Cycles')}</Text>
+                <Text style={styles.statValue}>{Math.floor(seconds / 12)}</Text>
+              </View>
+              <View style={styles.statItem}>
+                <Text style={styles.statLabel}>{t('breathe.statBreaths', 'Breaths')}</Text>
+                <Text style={styles.statValue}>{Math.floor(seconds / 4)}</Text>
+              </View>
+            </View>
+
+            {/* Controls */}
+            <View style={styles.controls}>
+              <TouchableOpacity
+                style={[
+                  styles.primaryButton,
+                  isActive && styles.primaryButtonActive,
+                ]}
+                onPress={() => {
+                  if (!isActive && phase !== 'complete') {
+                    setIsActive(true);
+                    if (phase === 'ready') {
+                      setPhase('inhale');
+                    }
+                  } else if (isActive) {
+                    setIsActive(false);
+                  }
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {isActive ? `⏸️ ${t('breathe.pause', 'Pause')}` : phase === 'complete' ? `✨ ${t('common.done', 'Done')}` : `▶️ ${t('common.start', 'Start')}`}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                onPress={() => {
+                  setIsActive(false);
+                  setSeconds(0);
+                  setPhase('ready');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.secondaryButtonText}>🔄 {t('breathe.reset', 'Reset')}</Text>
+              </TouchableOpacity>
             </View>
           </View>
 
-          <View style={styles.guideStep}>
-            <Text style={styles.stepIcon}>🟡</Text>
-            <View style={styles.stepContent}>
-              <Text style={styles.stepTitle}>Hold (4 seconds)</Text>
-              <Text style={styles.stepText}>Pause and hold the breath gently. Stay calm.</Text>
+          {/* Completion Message */}
+          {phase === 'complete' && (
+            <View style={[styles.completionCard, { width: contentWidth, alignSelf: 'center', marginTop: 20 }]}>
+              <Text style={styles.completionEmoji}>💜</Text>
+              <Text style={styles.completionTitle}>{t('breathe.wellDone', 'Beautiful breathing!')}</Text>
+              <Text style={styles.completionText}>
+                {t('breathe.completeSub', 'You completed a full minute of mindful breathing. Notice how calm you feel.')}
+              </Text>
             </View>
+          )}
+
+          {/* Breathing Guide */}
+          <View style={[styles.guideCard, { width: contentWidth, alignSelf: 'center', marginTop: 28 }]}>
+            <Text style={styles.guideTitle}>{t('breathe.howItWorks', 'How Breathing Works')}</Text>
+
+            <View style={styles.guideStep}>
+              <Text style={styles.stepIcon}>🔵</Text>
+              <View style={styles.stepContent}>
+                <Text style={styles.stepTitle}>{t('breathe.inhaleTitle', 'Inhale (4 seconds)')}</Text>
+                <Text style={styles.stepText}>{t('breathe.inhaleDesc', 'Breathe in slowly through your nose. Watch the bear expand.')}</Text>
+              </View>
+            </View>
+
+            <View style={styles.guideStep}>
+              <Text style={styles.stepIcon}>🟡</Text>
+              <View style={styles.stepContent}>
+                <Text style={styles.stepTitle}>{t('breathe.holdTitle', 'Hold (4 seconds)')}</Text>
+                <Text style={styles.stepText}>{t('breathe.holdDesc', 'Pause and hold the breath gently. Stay calm.')}</Text>
+              </View>
+            </View>
+
+            <View style={styles.guideStep}>
+              <Text style={styles.stepIcon}>🟢</Text>
+              <View style={styles.stepContent}>
+                <Text style={styles.stepTitle}>{t('breathe.exhaleTitle', 'Exhale (4 seconds)')}</Text>
+                <Text style={styles.stepText}>{t('breathe.exhaleDesc', 'Breathe out slowly. Watch the bear shrink down.')}</Text>
+              </View>
+            </View>
+
+            <Text style={styles.guideTip}>{t('breathe.cycleTip', '💡 Tip: One full cycle takes 12 seconds. Follow your own rhythm!')}</Text>
           </View>
 
-          <View style={styles.guideStep}>
-            <Text style={styles.stepIcon}>🟢</Text>
-            <View style={styles.stepContent}>
-              <Text style={styles.stepTitle}>Exhale (4 seconds)</Text>
-              <Text style={styles.stepText}>Breathe out slowly. Watch the bear shrink down.</Text>
-            </View>
-          </View>
-
-          <Text style={styles.guideTip}>💡 Tip: One full cycle takes 12 seconds. Follow your own rhythm!</Text>
-        </View>
-
-        {/* Footer Spacing */}
-        <View style={{ height: 20 }} />
-      </ScrollView>
+          {/* Footer Spacing */}
+          <View style={{ height: 20 }} />
+        </ScrollView>
       </View>
     </View>
   );

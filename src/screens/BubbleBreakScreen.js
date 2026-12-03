@@ -9,9 +9,12 @@ import {
   useWindowDimensions,
   Platform,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { ChildSidebar } from '../components/ChildSidebar';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 
 export const BubbleBreakScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
   const [bubbles, setBubbles] = useState([]);
@@ -96,13 +99,7 @@ export const BubbleBreakScreen = ({ navigation }) => {
 
   return (
     <View style={styles.appContainer}>
-      {isDesktop && (
-        <ChildSidebar
-          activeTab="Bubble Break"
-          navigation={navigation}
-        />
-      )}
-
+      {/* Full-screen Focus Mode: Sidebar Hidden */}
       <View style={styles.mainArea}>
         {/* Header */}
         <View style={styles.header}>
@@ -116,129 +113,130 @@ export const BubbleBreakScreen = ({ navigation }) => {
             }}
             activeOpacity={0.7}
           >
-            <Text style={styles.backButton}>← Back to Dashboard</Text>
+            <Text style={styles.backButton}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
           </TouchableOpacity>
+          <LanguageDropdown variant="compact" />
         </View>
 
-      {/* Play Area */}
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.playAreaContainer}
-        showsVerticalScrollIndicator={true}
-      >
-        {!isActive && !sessionComplete && (
-          <View style={styles.startScreen}>
-            <Text style={styles.startTitle}>Bubble Break 🫧</Text>
-            <Text style={styles.startSubtitle}>
-              Pop gentle bubbles to relax. No pressure, just fun!
-            </Text>
-            <TouchableOpacity
-              style={styles.startButton}
-              onPress={startSession}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.startButtonText}>Start ▶️ (90s)</Text>
-            </TouchableOpacity>
-            <View style={styles.instructionsBox}>
-              <Text style={styles.instructionsTitle}>How it works:</Text>
-              <Text style={styles.instructionItem}>
-                • Tap bubbles as they float by
+        {/* Play Area */}
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.playAreaContainer}
+          showsVerticalScrollIndicator={true}
+        >
+          {!isActive && !sessionComplete && (
+            <View style={styles.startScreen}>
+              <Text style={styles.startTitle}>{t('games.bubbleBreakTitle', 'Bubble Break 🫧')}</Text>
+              <Text style={styles.startSubtitle}>
+                {t('games.bubbleBreakSub', 'Pop gentle bubbles to relax. No pressure, just fun!')}
               </Text>
-              <Text style={styles.instructionItem}>
-                • No game over or scoring pressure
-              </Text>
-              <Text style={styles.instructionItem}>
-                • Enjoy the calm experience
-              </Text>
-              <Text style={styles.instructionItem}>
-                • Session lasts 90 seconds
-              </Text>
-            </View>
-          </View>
-        )}
-
-        {isActive && (
-          <View style={styles.playArea}>
-            {/* Top Stats Bar */}
-            <View style={styles.statsBar}>
-              <View style={styles.statItem}>
-                <Text style={styles.statLabel}>Bubbles Popped</Text>
-                <Text style={styles.statNumber}>{popped}</Text>
-              </View>
-              <View style={styles.statItem}>
-                <Text style={styles.statLabel}>Time Left</Text>
-                <Text style={styles.statNumber}>{secondsLeft}s</Text>
-              </View>
-            </View>
-
-            {/* Bubbles */}
-            <View style={styles.bubbleContainer}>
-              {bubbles.map((bubble) => (
-                <TouchableOpacity
-                  key={bubble.id}
-                  style={[
-                    styles.bubble,
-                    {
-                      left: `${bubble.x}%`,
-                      top: `${bubble.y}%`,
-                      width: bubble.size,
-                      height: bubble.size,
-                      backgroundColor: bubble.color,
-                    },
-                  ]}
-                  onPress={() => handleBubblePress(bubble.id)}
-                  activeOpacity={0.7}
-                >
-                  <View style={styles.bubbleGloss} />
-                  <Text style={styles.bubbleText}>✨</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            {/* Pause Button */}
-            <TouchableOpacity
-              style={styles.pauseButton}
-              onPress={stopSession}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.pauseButtonText}>Finish ⏹️</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {sessionComplete && (
-          <View style={styles.completionScreen}>
-            <Text style={styles.completionEmoji}>💜</Text>
-            <Text style={styles.completionTitle}>
-              Nice little break!
-            </Text>
-            <Text style={styles.completionStat}>
-              You popped {popped} bubbles
-            </Text>
-            <Text style={styles.completionText}>
-              You made time to relax and have fun. That's great!
-            </Text>
-
-            <View style={styles.completionButtons}>
               <TouchableOpacity
-                style={styles.completionButton}
+                style={styles.startButton}
                 onPress={startSession}
                 activeOpacity={0.85}
               >
-                <Text style={styles.completionButtonText}>Play Again 🎮</Text>
+                <Text style={styles.startButtonText}>{t('games.bubbleStart', 'Start ▶️ (90s)')}</Text>
               </TouchableOpacity>
+              <View style={styles.instructionsBox}>
+                <Text style={styles.instructionsTitle}>{t('games.howItWorks', 'How it works:')}</Text>
+                <Text style={styles.instructionItem}>
+                  {t('games.bubbleInst1', '• Tap bubbles as they float by')}
+                </Text>
+                <Text style={styles.instructionItem}>
+                  {t('games.bubbleInst2', '• No game over or scoring pressure')}
+                </Text>
+                <Text style={styles.instructionItem}>
+                  {t('games.bubbleInst3', '• Enjoy the calm experience')}
+                </Text>
+                <Text style={styles.instructionItem}>
+                  {t('games.bubbleInst4', '• Session lasts 90 seconds')}
+                </Text>
+              </View>
+            </View>
+          )}
 
+          {isActive && (
+            <View style={styles.playArea}>
+              {/* Top Stats Bar */}
+              <View style={styles.statsBar}>
+                <View style={styles.statItem}>
+                  <Text style={styles.statLabel}>{t('games.bubblesPopped', 'Bubbles Popped')}</Text>
+                  <Text style={styles.statNumber}>{popped}</Text>
+                </View>
+                <View style={styles.statItem}>
+                  <Text style={styles.statLabel}>{t('games.timeLeft', 'Time Left')}</Text>
+                  <Text style={styles.statNumber}>{secondsLeft}s</Text>
+                </View>
+              </View>
+
+              {/* Bubbles */}
+              <View style={styles.bubbleContainer}>
+                {bubbles.map((bubble) => (
+                  <TouchableOpacity
+                    key={bubble.id}
+                    style={[
+                      styles.bubble,
+                      {
+                        left: `${bubble.x}%`,
+                        top: `${bubble.y}%`,
+                        width: bubble.size,
+                        height: bubble.size,
+                        backgroundColor: bubble.color,
+                      },
+                    ]}
+                    onPress={() => handleBubblePress(bubble.id)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.bubbleGloss} />
+                    <Text style={styles.bubbleText}>✨</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {/* Pause Button */}
               <TouchableOpacity
-                style={[styles.completionButton, styles.backHomeButton]}
-                onPress={() => navigation.navigate('StressBusters')}
+                style={styles.pauseButton}
+                onPress={stopSession}
                 activeOpacity={0.85}
               >
-                <Text style={styles.completionButtonText}>Back 🏠</Text>
+                <Text style={styles.pauseButtonText}>{t('games.finish', 'Finish ⏹️')}</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        )}
-      </ScrollView>
+          )}
+
+          {sessionComplete && (
+            <View style={styles.completionScreen}>
+              <Text style={styles.completionEmoji}>💜</Text>
+              <Text style={styles.completionTitle}>
+                {t('games.niceBreak', 'Nice little break!')}
+              </Text>
+              <Text style={styles.completionStat}>
+                {t('games.poppedStat', { count: popped, defaultValue: `You popped ${popped} bubbles` })}
+              </Text>
+              <Text style={styles.completionText}>
+                {t('games.breakSub', "You made time to relax and have fun. That's great!")}
+              </Text>
+
+              <View style={styles.completionButtons}>
+                <TouchableOpacity
+                  style={styles.completionButton}
+                  onPress={startSession}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.completionButtonText}>{t('games.playAgain', 'Play Again 🎮')}</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.completionButton, styles.backHomeButton]}
+                  onPress={() => navigation.navigate('StressBusters')}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.completionButtonText}>{t('games.backGames', 'Back 🏠')}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </ScrollView>
       </View>
     </View>
   );

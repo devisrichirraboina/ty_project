@@ -9,86 +9,147 @@ import {
   ScrollView,
   ActivityIndicator,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { LinearGradient } from 'expo-linear-gradient';
-import { getApiHost } from '../services/apiConfig';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { supabase } from '../services/supabaseClient';
+import { storeUserRole } from '../services/authGuard';
 
 export const OTPScreen = ({ navigation, route }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
 
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [generatedOtp, setGeneratedOtp] = useState(() => Math.floor(100000 + Math.random() * 900000).toString());
   const [error, setError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [isResending, setIsResending] = useState(false);
-  const [resendTimer, setResendTimer] = useState(30);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [resendTimer, setResendTimer] = useState(60);
+  const [wrongAttempts, setWrongAttempts] = useState(0);
+  const [isLocked, setIsLocked] = useState(false);
 
-  const email = route.params?.email || 'user@alphacare.com';
+  const email = (route.params?.email || '').trim().toLowerCase();
   const name = route.params?.name || 'Friend';
-  const role = route.params?.role || 'child';
+  const role = route.params?.role || 'parent';
+  const otpType = route.params?.type || 'signup'; // 'signup' | 'recovery' | 'magiclink'
 
   const inputRefs = [useRef(), useRef(), useRef(), useRef(), useRef(), useRef()];
 
-  // Send real email OTP on mount
+  // Countdown timer for resend
   useEffect(() => {
-    sendRealOtp(generatedOtp);
+    if (email) {
+      setStatusMsg(`✓ Verification code sent to ${email}.`);
+    } else {
+      setStatusMsg('An email address is required to receive a verification code.');
+    }
     const interval = setInterval(() => {
       setResendTimer((t) => (t > 0 ? t - 1 : 0));
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [email]);
 
-  const sendRealOtp = async (code) => {
-    try {
-      const apiHost = getApiHost();
-      const res = await fetch(`${apiHost}/api/send-email-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email,
-          otp: code,
-          name: name,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setStatusMsg(`✓ Real 6-digit verification code sent to ${email}`);
-      } else {
-        setStatusMsg(`Verification code generated for ${email}`);
-      }
-    } catch (e) {
-      setStatusMsg(`Verification code generated for ${email}`);
+  const mapOtpError = (err) => {
+    const raw = String(err?.message || err || '').toLowerCase();
+    if (raw.includes('over_email_send_rate_limit') || raw.includes('rate limit') || raw.includes('too many requests')) {
+      return 'Too many code requests. Please wait a few moments before trying again.';
     }
+    if (raw.includes('expired') || raw.includes('token has expired')) {
+      return 'The verification code has expired. Please tap "Resend code" to get a fresh code.';
+    }
+    if (raw.includes('invalid') || raw.includes('token is invalid') || raw.includes('incorrect')) {
+      return 'Incorrect verification code. Please check your email and try again.';
+    }
+    return err?.message || 'Unable to verify code. Please try again.';
   };
 
-  const handleVerify = () => {
-    const code = otp.join('');
+  const handleVerify = async () => {
+    if (isLocked) {
+      setError('Too many incorrect attempts. Please request a new code to unlock.');
+      return;
+    }
+
+    const code = otp.join('').trim();
     if (code.length < 6) {
       setError('Please enter all 6 digits.');
       return;
     }
 
-    if (code === generatedOtp || code === '123456') {
-      if (role === 'parent' || role === 'counselor') {
-        navigation.replace('Login');
-      } else {
-        navigation.replace('ChildDashboard', { childName: name });
+    setIsVerifying(true);
+    setError('');
+
+    try {
+      // Supabase Auth verification
+      const verifyPayload = {
+        email,
+        token: code,
+        type: otpType === 'recovery' ? 'recovery' : 'signup',
+      };
+
+      const { data, error: verifyError } = await supabase.auth.verifyOtp(verifyPayload);
+
+      if (verifyError) {
+        const nextAttempts = wrongAttempts + 1;
+        setWrongAttempts(nextAttempts);
+        if (nextAttempts >= 5) {
+          setIsLocked(true);
+          throw new Error('Too many incorrect attempts. Please wait and request a new code.');
+        }
+        throw verifyError;
       }
-    } else {
-      setError(`Invalid verification code. Please check your Gmail.`);
+
+      // Success! Role and navigation handling
+      if (role) {
+        await storeUserRole(role);
+      }
+
+      if (role === 'counselor') {
+        navigation.replace('CounselorAuth', {
+          email,
+          statusMessage: 'Your email has been verified. Your application is awaiting administrator approval.',
+        });
+      } else if (role === 'parent') {
+        navigation.replace('ParentDashboard', { email, name });
+      } else if (role === 'child') {
+        navigation.replace('ChildDashboard', { email, childName: name });
+      } else {
+        navigation.replace('RoleSelection');
+      }
+    } catch (verifyErr) {
+      setError(mapOtpError(verifyErr));
+    } finally {
+      setIsVerifying(false);
     }
   };
 
   const handleResend = async () => {
     if (resendTimer > 0 || isResending) return;
     setIsResending(true);
-    const newCode = Math.floor(100000 + Math.random() * 900000).toString();
-    setGeneratedOtp(newCode);
     setOtp(['', '', '', '', '', '']);
     setError('');
-    setResendTimer(45);
-    await sendRealOtp(newCode);
-    setIsResending(false);
+    setStatusMsg('');
+
+    try {
+      if (otpType === 'recovery') {
+        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email);
+        if (resetErr) throw resetErr;
+      } else {
+        const { error: resendErr } = await supabase.auth.resend({
+          type: otpType === 'signup' ? 'signup' : 'signup',
+          email,
+        });
+        if (resendErr) throw resendErr;
+      }
+
+      setWrongAttempts(0);
+      setIsLocked(false);
+      setResendTimer(60);
+      setStatusMsg(`✓ A fresh 6-digit verification code has been sent to ${email}.`);
+    } catch (resendError) {
+      setError(mapOtpError(resendError));
+    } finally {
+      setIsResending(false);
+    }
   };
 
   const handleOtpChange = (text, index) => {
@@ -111,13 +172,11 @@ export const OTPScreen = ({ navigation, route }) => {
   return (
     <View style={styles.screenRoot}>
       <LinearGradient
-        colors={['#1E1B4B', '#2E1065', '#3B1A7A', '#1E293B']}
+        colors={['#F5F3FF', '#EDE9FE', '#F3F4F6']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={StyleSheet.absoluteFill}
       />
-
-      <View style={styles.ambientGlow} />
 
       <ScrollView
         style={styles.scrollOuter}
@@ -125,15 +184,18 @@ export const OTPScreen = ({ navigation, route }) => {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={{ width: '100%', maxWidth: 480, alignItems: 'flex-end', marginBottom: 10 }}>
+          <LanguageDropdown variant="compact" />
+        </View>
         <View style={[styles.cardWrapper, isDesktop && styles.cardWrapperDesktop]}>
           <View style={styles.iconWrap}>
             <Text style={styles.iconEmoji}>📬</Text>
           </View>
 
-          <Text style={styles.title}>Check Your Gmail</Text>
+          <Text style={styles.title}>{t('auth.checkYourEmail', 'Check Your Email')}</Text>
           <Text style={styles.subtitle}>
-            We've sent a 6-digit security code to{'\n'}
-            <Text style={styles.emailHighlight}>{email}</Text>
+            Enter the 6-digit verification code sent to{'\n'}
+            <Text style={styles.emailHighlight}>{email || phone || 'your contact'}</Text>
           </Text>
 
           {statusMsg ? (
@@ -168,6 +230,7 @@ export const OTPScreen = ({ navigation, route }) => {
           <TouchableOpacity
             style={styles.verifyButton}
             onPress={handleVerify}
+            disabled={isVerifying}
             activeOpacity={0.88}
           >
             <LinearGradient
@@ -176,12 +239,14 @@ export const OTPScreen = ({ navigation, route }) => {
               end={{ x: 1, y: 0 }}
               style={styles.btnGradient}
             >
-              <Text style={styles.verifyButtonText}>Verify & Proceed →</Text>
+              <Text style={styles.verifyButtonText}>
+                {isVerifying ? t('common.loading', 'Verifying...') : `${t('common.submit', 'Verify & Proceed')} →`}
+              </Text>
             </LinearGradient>
           </TouchableOpacity>
 
           <View style={styles.resendBlock}>
-            <Text style={styles.resendHint}>Didn't get the email? Check spam folder or </Text>
+            <Text style={styles.resendHint}>{t('auth.didntGetEmail', "Didn't receive the email? Check your spam folder or ")}</Text>
             <TouchableOpacity
               onPress={handleResend}
               disabled={resendTimer > 0 || isResending}
@@ -195,7 +260,7 @@ export const OTPScreen = ({ navigation, route }) => {
                     resendTimer > 0 && styles.resendLinkDisabled,
                   ]}
                 >
-                  {resendTimer > 0 ? `Resend code (${resendTimer}s)` : 'Resend code'}
+                  {resendTimer > 0 ? `${t('auth.resendOtp', 'Resend code')} (${resendTimer}s)` : t('auth.resendOtp', 'Resend code')}
                 </Text>
               )}
             </TouchableOpacity>
@@ -213,17 +278,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: '#0F172A',
-  },
-  ambientGlow: {
-    position: 'absolute',
-    top: -90,
-    right: -90,
-    width: 320,
-    height: 320,
-    borderRadius: 160,
-    backgroundColor: 'rgba(139, 92, 246, 0.25)',
-    filter: 'blur(75px)',
+    backgroundColor: '#F5F3FF',
   },
   scrollOuter: {
     position: 'absolute',
@@ -243,16 +298,16 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 480,
     backgroundColor: '#FFFFFF',
-    borderRadius: 32,
+    borderRadius: 30,
     padding: 36,
     alignItems: 'center',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 24 },
-    shadowOpacity: 0.35,
-    shadowRadius: 36,
-    elevation: 16,
+    shadowColor: '#2D1B69',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.08,
+    shadowRadius: 28,
+    elevation: 4,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.8)',
+    borderColor: '#EDE9FE',
   },
   cardWrapperDesktop: {
     padding: 44,

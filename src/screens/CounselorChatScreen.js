@@ -13,14 +13,18 @@ import {
   useWindowDimensions,
   KeyboardAvoidingView
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole, getActiveUserRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { AppIcon } from '../components/icons/AppIcon';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { CalendarPicker } from '../components/CalendarPicker';
 
 export const CounselorChatScreen = ({ navigation, route }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
 
@@ -54,6 +58,51 @@ export const CounselorChatScreen = ({ navigation, route }) => {
   const [approvedCounselors, setApprovedCounselors] = useState([]);
   const [isLoadingApproved, setIsLoadingApproved] = useState(false);
   const [showCounselorDirectory, setShowCounselorDirectory] = useState(false);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+
+  const getLocalAuthToken = async () => {
+    try {
+      let localToken = await AsyncStorage.getItem('@alphacare_auth_token');
+      if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        localToken = window.localStorage.getItem('@alphacare_auth_token');
+      }
+      return localToken || null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const decodeJwtPayload = (jwtToken) => {
+    try {
+      const parts = String(jwtToken || '').split('.');
+      if (parts.length !== 3 || typeof atob !== 'function') return null;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(escape(atob(b64))));
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const purgeLegacyPollutedChatKeys = async (sId = null) => {
+    const legacyKeys = ['@alphacare_active_counselor_chat', '@alphacare_counselor_messages'];
+    if (sId) legacyKeys.push(`@alphacare_counselor_messages_${sId}`);
+    for (const k of legacyKeys) {
+      try { await AsyncStorage.removeItem(k); } catch (e) { }
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        try { window.localStorage.removeItem(k); } catch (e) { }
+      }
+    }
+  };
+
+  const belongsToConversationPair = (msg, activeCounselorId, activeChildId) => {
+    if (!msg || (!msg.message && !msg.message_type)) return false;
+    if (msg.counselor_id && String(msg.counselor_id) !== String(activeCounselorId)) return false;
+    if (msg.child_id && String(msg.child_id) !== String(activeChildId)) return false;
+    if (String(msg.id || '').startsWith('welcome_') && msg.sender_id && String(msg.sender_id) !== String(activeCounselorId)) {
+      return false;
+    }
+    return true;
+  };
 
   // Helper to ensure child names are never counselor/placeholders
   const isInvalidChildName = (name) => {
@@ -83,6 +132,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
   const [meetingTopic, setMeetingTopic] = useState('Wellness & Report Review Session');
   const [meetingLink, setMeetingLink] = useState(() => `https://meet.jit.si/AlphaCare-Session-${Math.floor(100000 + Math.random() * 900000)}`);
   const [isSchedulingMeeting, setIsSchedulingMeeting] = useState(false);
+  const [showDatePicker, setShowDatePicker] = useState(false);
 
   const scrollViewRef = useRef(null);
 
@@ -92,13 +142,29 @@ export const CounselorChatScreen = ({ navigation, route }) => {
     try {
       let allApps = [];
       try {
-        const { data } = await supabase
-          .from('counselor_profiles')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (data && data.length > 0) allApps = [...data];
-      } catch (dbErr) {
-        console.log('Counselor profiles fetch note:', dbErr);
+        const beRes = await fetch(`${getApiHost()}/api/counselors/approved`).catch(() => null);
+        if (beRes && beRes.ok) {
+          const beData = await beRes.json().catch(() => null);
+          if (Array.isArray(beData?.counselors)) {
+            allApps = [...beData.counselors];
+          }
+        }
+      } catch (beErr) { }
+
+      const localToken = await getLocalAuthToken();
+      if (!localToken) {
+        try {
+          const { data } = await supabase
+            .from('counselor_profiles')
+            .select('*')
+            .order('created_at', { ascending: false });
+          if (data && data.length > 0) {
+            const existingIds = new Set(allApps.map(a => a.user_id));
+            allApps = [...allApps, ...data.filter(d => !existingIds.has(d.user_id))];
+          }
+        } catch (dbErr) {
+          console.log('Counselor profiles fetch note:', dbErr);
+        }
       }
 
       // Check local storage for additional/offline applications
@@ -113,7 +179,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           const existingIds = new Set(allApps.map(a => a.user_id));
           allApps = [...allApps, ...localApps.filter(a => !existingIds.has(a.user_id))];
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // Check admin approved list from @alphacare_approved_counselors
       let localApproved = [];
@@ -125,34 +191,9 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           parsed = browserStored ? JSON.parse(browserStored) : [];
         }
         if (Array.isArray(parsed)) localApproved = parsed;
-      } catch (e) {}
+      } catch (e) { }
 
       const counselorMap = new Map();
-
-      // Seed verified default counselors recognized by AlphaCare
-      counselorMap.set('counselor_veda', {
-        user_id: 'counselor_veda',
-        name: 'Dr. Veda Siddi',
-        full_name: 'Dr. Veda Siddi',
-        qualification: 'M.Phil / RCI Certified Clinical Psychologist',
-        specialization: 'Youth Anxiety, Academic Stress & Mindfulness',
-        experience: '7+ years',
-        application_status: 'approved',
-        email: 'veda.siddi@alphacare.com',
-        avatar: '👩‍⚕️'
-      });
-
-      counselorMap.set('counselor_komal', {
-        user_id: 'counselor_komal',
-        name: 'Dr. Komal (Counselor)',
-        full_name: 'Dr. Komal (Counselor)',
-        qualification: 'M.Sc Clinical Psychology',
-        specialization: 'Youth Wellbeing, Social Skills & Emotional Resilience',
-        experience: '5+ years',
-        application_status: 'approved',
-        email: 'komal.counselor@alphacare.com',
-        avatar: '🧑‍⚕️'
-      });
 
       // Filter from all applications — ONLY INCLUDE ADMIN-APPROVED COUNSELORS!
       allApps.forEach(c => {
@@ -213,37 +254,73 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         window.localStorage.setItem('@alphacare_linked_counselor', JSON.stringify(counselorObj));
       }
 
-      // Upsert in Supabase counselor_child_assignments
-      try {
-        if (currentUser?.id && counselor.user_id) {
-          await supabase.from('counselor_child_assignments').upsert(
-            {
-              counselor_id: counselor.user_id,
-              child_id: currentUser.id,
-              status: 'active'
-            },
-            { onConflict: 'counselor_id,child_id' }
-          );
+      // Upsert in Supabase counselor_child_assignments when using Supabase session
+      const localToken = await getLocalAuthToken();
+      if (!localToken) {
+        try {
+          if (currentUser?.id && counselor.user_id) {
+            await supabase.from('counselor_child_assignments').upsert(
+              {
+                counselor_id: counselor.user_id,
+                child_id: currentUser.id,
+                status: 'active'
+              },
+              { onConflict: 'counselor_id,child_id' }
+            );
+          }
+        } catch (dbErr) {
+          console.log('Assignment upsert note:', dbErr);
         }
-      } catch (dbErr) {
-        console.log('Assignment upsert note:', dbErr);
       }
 
-      // Load or initialize chat messages with this counselor
-      const specificKey = `@chat_${counselor.user_id}_${activeChildId}`;
-      const cached = await AsyncStorage.getItem(specificKey);
-      let localMsgs = cached ? JSON.parse(cached) : [];
+      // Clear legacy unscoped chat keys & reset UI before loading this counselor's isolated thread
+      await purgeLegacyPollutedChatKeys(activeChildId);
+      setMessages([]);
 
-      if (localMsgs.length === 0) {
+      // Load or initialize pair-scoped chat messages with this counselor
+      const specificKey = `@chat_${counselor.user_id}_${activeChildId}`;
+      let cached = await AsyncStorage.getItem(specificKey);
+      if (!cached && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        cached = window.localStorage.getItem(specificKey);
+      }
+      let localMsgs = cached ? JSON.parse(cached) : [];
+      localMsgs = Array.isArray(localMsgs)
+        ? localMsgs.filter((m) => belongsToConversationPair(m, counselor.user_id, activeChildId))
+        : [];
+
+      // Check backend pair history before generating welcome message
+      let backendMsgs = [];
+      try {
+        const authTok = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+        if (authTok) {
+          const histRes = await fetch(
+            `${getApiHost()}/api/counselor-chat/messages?counselorId=${encodeURIComponent(counselor.user_id)}&childId=${encodeURIComponent(activeChildId)}`,
+            { headers: { 'Authorization': `Bearer ${authTok}`, 'Content-Type': 'application/json' } }
+          );
+          if (histRes.ok) {
+            const histJson = await histRes.json();
+            if (Array.isArray(histJson?.messages)) {
+              backendMsgs = histJson.messages;
+            }
+          }
+        }
+      } catch (beErr) { }
+
+      if (localMsgs.length === 0 && backendMsgs.length === 0) {
         const welcomeMsg = {
-          id: 'welcome_' + Date.now(),
+          id: `welcome_${counselor.user_id}_${activeChildId}_${Date.now()}`,
+          counselor_id: counselor.user_id,
+          child_id: activeChildId,
           sender_id: counselor.user_id,
           sender_role: 'counselor',
+          message_type: 'text',
           message: `Hello ${resolvedChildName}! I am ${counselorObj.name}, your verified counselor approved by AlphaCare Admin. I am here to support you in a safe, confidential space. How can I help you today?`,
           created_at: new Date().toISOString()
         };
         localMsgs = [welcomeMsg];
-        await saveMessagesAcrossKeys(localMsgs, specificKey);
+        await saveMessagesAcrossKeys(localMsgs, specificKey, counselor.user_id, activeChildId);
+      } else if (backendMsgs.length > localMsgs.length) {
+        localMsgs = backendMsgs;
       }
 
       setMessages(localMsgs);
@@ -253,37 +330,15 @@ export const CounselorChatScreen = ({ navigation, route }) => {
     }
   };
 
-  // Dynamic storage key generation for bidirectional chat sync
+  // Strict pair-scoped storage key generation (never shares history across counselors or students)
   const getCandidateChatKeys = (cId, sId) => {
-    const keys = new Set();
-    const cleanCId = cId || targetCounselor.id || counselorId || 'counselor_veda';
-    const cleanSId = sId || childId || 'child_user';
-    const cleanSName = (resolvedChildName || '').toLowerCase().replace(/\s+/g, '_');
-
-    // 1. Direct candidate pair keys
-    keys.add(`@chat_${cleanCId}_${cleanSId}`);
-    keys.add(`@chat_${cleanSId}_${cleanCId}`);
-
-    // 2. Verified counselor aliases (Dr. Veda Siddi) & child ID variations
-    const vedaAliases = ['counselor_veda', 'counselor_veda_01', 'veda_siddi', cleanCId];
-    const studentAliases = ['student_case', 'child_case', 'devi', 'devisri', 'Devisri', cleanSId];
-    if (cleanSName) studentAliases.push(cleanSName);
-
-    vedaAliases.forEach(v => {
-      if (v) {
-        studentAliases.forEach(s => {
-          if (s) keys.add(`@chat_${v}_${s}`);
-        });
-        keys.add(`@chat_${v}_active`);
-      }
-    });
-
-    // 3. Shared cross-role synchronization channel
-    keys.add('@alphacare_active_counselor_chat');
-    keys.add(`@alphacare_counselor_messages_${cleanSId}`);
-    keys.add('@alphacare_counselor_messages');
-
-    return Array.from(keys);
+    const cleanCId = cId || targetCounselor.id || counselorId || '';
+    const cleanSId = sId || childId || '';
+    if (!cleanCId || !cleanSId) return [];
+    return [
+      `@chat_${cleanCId}_${cleanSId}`,
+      `@chat_${cleanSId}_${cleanCId}`,
+    ];
   };
 
   useEffect(() => {
@@ -328,11 +383,27 @@ export const CounselorChatScreen = ({ navigation, route }) => {
       setIsLoading(true);
 
       // Resolve authenticated or session user safely
+      const localToken = await getLocalAuthToken();
       let user = null;
-      try {
-        const { data } = await supabase.auth.getUser();
-        user = data?.user;
-      } catch (authErr) {}
+      if (localToken) {
+        const payload = decodeJwtPayload(localToken);
+        if (payload?.sub) {
+          user = {
+            id: payload.sub,
+            email: payload.email || '',
+            user_metadata: {
+              role: payload.role || propRole || 'child',
+              full_name: payload.name || ''
+            }
+          };
+        }
+      }
+      if (!user) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          user = data?.user;
+        } catch (authErr) { }
+      }
 
       const activeRole = await getActiveUserRole();
       const detectedRole = propRole || (activeRole === 'child' ? 'child' : (user?.user_metadata?.role || (user?.id === counselorId ? 'counselor' : (activeRole || 'child'))));
@@ -340,16 +411,23 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
       if (!user) {
         const isCounselor = detectedRole === 'counselor';
+        let activeName = isCounselor ? 'Counselor' : (propChildName || 'Child');
+        let activeEmail = '';
+        if (!isCounselor) {
+          activeName = (await AsyncStorage.getItem('@alphacare_active_user_name').catch(() => null)) || activeName;
+          activeEmail = (await AsyncStorage.getItem('@alphacare_active_user_email').catch(() => null)) || '';
+        }
         user = {
-          id: isCounselor ? (counselorId || 'counselor_veda') : (propChildId || 'child_user'),
-          email: isCounselor ? 'veda.siddi@alphacare.com' : 'devisri@alphacare.com',
+          id: isCounselor ? (counselorId || 'counselor_local') : (propChildId || activeEmail || 'child_local'),
+          email: activeEmail,
           user_metadata: {
             role: isCounselor ? 'counselor' : 'child',
-            full_name: isCounselor ? 'Dr. Veda Siddi' : 'Devisri chirraboina'
+            full_name: activeName
           }
         };
       }
       setCurrentUser(user);
+      await purgeLegacyPollutedChatKeys(propChildId || user.id);
 
       let effectiveChildId = propChildId;
       if (detectedRole === 'child') {
@@ -376,13 +454,13 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           }
           if (!childRealName) {
             const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-            if (lastEmail && !lastEmail.toLowerCase().includes('counselor') && !lastEmail.toLowerCase().includes('veda')) {
-              childRealName = lastEmail.includes('chirraboinad') ? 'Devisri chirraboina' : lastEmail.split('@')[0];
+            if (lastEmail && !lastEmail.toLowerCase().includes('counselor')) {
+              childRealName = lastEmail.split('@')[0];
             }
           }
-        } catch (nameErr) {}
+        } catch (nameErr) { }
 
-        const finalChildName = childRealName || 'Devisri';
+        const finalChildName = childRealName || 'Student';
         setResolvedChildName(finalChildName);
 
         // Check if an approved counselor is already linked for this child
@@ -409,8 +487,8 @@ export const CounselorChatScreen = ({ navigation, route }) => {
             };
           }
 
-          // Check Supabase active assignment
-          if (!linkedCounselor) {
+          // Check Supabase active assignment only when using Supabase session
+          if (!linkedCounselor && !localToken) {
             try {
               const { data: assignment } = await supabase
                 .from('counselor_child_assignments')
@@ -436,7 +514,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                   };
                 }
               }
-            } catch (assignErr) {}
+            } catch (assignErr) { }
           }
         } catch (linkErr) {
           console.log('Error checking linked counselor:', linkErr);
@@ -445,7 +523,21 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         if (linkedCounselor) {
           setTargetCounselor(linkedCounselor);
           setShowCounselorDirectory(false);
-          await fetchMessages(false, null, linkedCounselor.id, user.id);
+          const loadedMsgs = await fetchMessages(false, null, linkedCounselor.id, user.id);
+          if (!loadedMsgs || loadedMsgs.length === 0) {
+            const freshWelcome = {
+              id: `welcome_${linkedCounselor.id}_${user.id}_${Date.now()}`,
+              counselor_id: linkedCounselor.id,
+              child_id: user.id,
+              sender_id: linkedCounselor.id,
+              sender_role: 'counselor',
+              message_type: 'text',
+              message: `Hello ${finalChildName}! I am ${linkedCounselor.name}, your verified counselor approved by AlphaCare Admin. I am here to support you in a safe, confidential space. How can I help you today?`,
+              created_at: new Date().toISOString()
+            };
+            setMessages([freshWelcome]);
+            await saveMessagesAcrossKeys([freshWelcome], `@chat_${linkedCounselor.id}_${user.id}`, linkedCounselor.id, user.id);
+          }
         } else {
           // NO COUNSELOR LINKED YET: Show the Approved Counselors Directory immediately!
           setTargetCounselor({ id: null, name: '', qualification: '', experience: '', specialization: '' });
@@ -461,8 +553,8 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         if (!foundName) {
           try {
             const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-            if (lastEmail && lastEmail.includes('chirraboinad')) {
-              foundName = 'Devisri chirraboina';
+            if (lastEmail) {
+              foundName = lastEmail.split('@')[0];
             }
             if (!foundName) {
               const lastRep = await AsyncStorage.getItem('@alphacare_last_shared_report');
@@ -471,18 +563,18 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                 if (p.childName && p.childName !== 'Student') foundName = p.childName;
               }
             }
-          } catch (ne) {}
+          } catch (ne) { }
         }
-        const finalFoundName = foundName || 'Devisri chirraboina';
+        const finalFoundName = foundName || 'Student';
         setResolvedChildName(finalFoundName);
 
         // Prepopulate counselor's targetCounselor with verified profile info
         const counselorObj = {
-          id: counselorId || 'counselor_veda',
-          name: counselorName || 'Dr. Veda Siddi',
-          qualification: 'M.Phil / RCI Certified Clinical Psychologist',
-          experience: '7+ years',
-          specialization: 'Youth Anxiety, Academic Stress & Mindfulness'
+          id: counselorId || 'counselor_assigned',
+          name: counselorName || 'Approved Child Counselor',
+          qualification: 'Clinical Psychologist',
+          experience: 'Certified',
+          specialization: 'Youth Wellbeing & Mindfulness'
         };
         setTargetCounselor(counselorObj);
 
@@ -495,16 +587,21 @@ export const CounselorChatScreen = ({ navigation, route }) => {
     }
   };
 
-  const saveMessagesAcrossKeys = async (msgs, specificKeyOverride = null) => {
+  const saveMessagesAcrossKeys = async (msgs, specificKeyOverride = null, cIdOverride = null, sIdOverride = null) => {
     try {
-      const activeChild = childId || currentUser?.id || 'child_case';
-      const activeCounselor = targetCounselor.id || counselorId || 'counselor_veda';
+      const activeChild = sIdOverride || childId || currentUser?.id || '';
+      const activeCounselor = cIdOverride || targetCounselor.id || counselorId || '';
+      if (!activeChild || !activeCounselor) return;
+
+      const scopedMsgs = (Array.isArray(msgs) ? msgs : []).filter((m) =>
+        belongsToConversationPair(m, activeCounselor, activeChild)
+      );
       const candidateKeys = getCandidateChatKeys(activeCounselor, activeChild);
       if (specificKeyOverride && !candidateKeys.includes(specificKeyOverride)) {
         candidateKeys.push(specificKeyOverride);
       }
 
-      const jsonStr = JSON.stringify(msgs);
+      const jsonStr = JSON.stringify(scopedMsgs);
       for (const key of candidateKeys) {
         await AsyncStorage.setItem(key, jsonStr);
         if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -515,9 +612,9 @@ export const CounselorChatScreen = ({ navigation, route }) => {
       // Web cross-tab real-time sync notification
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         try {
-          window.dispatchEvent(new CustomEvent('alphacare_chat_sync', { detail: { msgs } }));
+          window.dispatchEvent(new CustomEvent('alphacare_chat_sync', { detail: { msgs: scopedMsgs, counselorId: activeCounselor, childId: activeChild } }));
           window.localStorage.setItem('@alphacare_chat_sync_ping', String(Date.now()));
-        } catch (we) {}
+        } catch (we) { }
       }
     } catch (err) {
       console.log('Error caching messages:', err);
@@ -526,26 +623,19 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
   const fetchMessages = async (showLoading = false, fallbackMsgs = null, cId = null, sId = null) => {
     if (showLoading) setIsLoading(true);
-    const activeCounselorId = cId || targetCounselor.id || counselorId || 'counselor_veda';
-    const activeChildId = sId || childId || 'child_case';
+    const activeCounselorId = cId || targetCounselor.id || counselorId || '';
+    const activeChildId = sId || childId || '';
+
+    if (!activeCounselorId || !activeChildId) {
+      if (showLoading) setIsLoading(false);
+      return;
+    }
 
     try {
       const msgMap = new Map();
       const candidateKeys = getCandidateChatKeys(activeCounselorId, activeChildId);
 
-      // On Web, scan all localStorage keys that match chat or counselor messages
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        try {
-          for (let i = 0; i < window.localStorage.length; i++) {
-            const k = window.localStorage.key(i);
-            if (k && (k.startsWith('@chat_') || k.startsWith('@alphacare_counselor_message') || k === '@alphacare_active_counselor_chat')) {
-              if (!candidateKeys.includes(k)) candidateKeys.push(k);
-            }
-          }
-        } catch (scanErr) {}
-      }
-
-      // Gather messages from all candidate keys
+      // Gather strictly pair-scoped messages from candidate keys (never scan other counselors' keys)
       for (const key of candidateKeys) {
         let cached = await AsyncStorage.getItem(key);
         if (!cached && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -556,7 +646,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
             const parsed = JSON.parse(cached);
             if (Array.isArray(parsed)) {
               parsed.forEach(m => {
-                if (m && (m.message || m.message_type)) {
+                if (belongsToConversationPair(m, activeCounselorId, activeChildId)) {
                   const uniqueKey = m.id || `${m.created_at}_${m.message}`;
                   if (!msgMap.has(uniqueKey)) {
                     msgMap.set(uniqueKey, m);
@@ -564,43 +654,82 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                 }
               });
             }
-          } catch (pe) {}
+          } catch (pe) { }
         }
       }
 
-      // Include fallback messages
+      // Include fallback messages if they belong to this exact pair
       if (fallbackMsgs && Array.isArray(fallbackMsgs)) {
         fallbackMsgs.forEach(m => {
-          if (m && (m.message || m.message_type)) {
+          if (belongsToConversationPair(m, activeCounselorId, activeChildId)) {
             const uniqueKey = m.id || `${m.created_at}_${m.message}`;
             if (!msgMap.has(uniqueKey)) msgMap.set(uniqueKey, m);
           }
         });
       }
 
-      // Query database if table exists
-      try {
-        let query = supabase
-          .from('counselor_messages')
-          .select('*')
-          .order('created_at', { ascending: true });
-
-        const { data, error } = await query;
-        if (!error && data && data.length > 0) {
-          data.forEach(dbm => {
-            const uniqueKey = dbm.id || `${dbm.created_at}_${dbm.message}`;
-            msgMap.set(uniqueKey, dbm);
-          });
-        }
-      } catch (dbErr) {}
-
-      let combined = Array.from(msgMap.values());
-      if (combined.length > 0) {
-        combined.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-        setMessages(combined);
+      // Fetch pair-scoped conversation from backend (syncs cleanly across Child & Counselor tabs/devices)
+      const localToken = await getLocalAuthToken();
+      let authToken = localToken;
+      if (!authToken) {
+        try {
+          authToken = (await supabase.auth.getSession()).data?.session?.access_token || null;
+        } catch (se) { }
       }
+
+      if (authToken) {
+        try {
+          const apiRes = await fetch(
+            `${getApiHost()}/api/counselor-chat/messages?counselorId=${encodeURIComponent(activeCounselorId)}&childId=${encodeURIComponent(activeChildId)}`,
+            {
+              headers: {
+                'Authorization': `Bearer ${authToken}`,
+                'Content-Type': 'application/json'
+              }
+            }
+          );
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            if (Array.isArray(apiJson?.messages)) {
+              apiJson.messages.forEach(bm => {
+                if (belongsToConversationPair(bm, activeCounselorId, activeChildId)) {
+                  const uniqueKey = bm.id || `${bm.created_at}_${bm.message}`;
+                  msgMap.set(uniqueKey, bm);
+                }
+              });
+            }
+          }
+        } catch (apiErr) { }
+      }
+
+      // Query Supabase directly only when using Supabase UUID session
+      const isUuid = (val) => /^[0-9a-f-]{36}$/i.test(String(val || ''));
+      if (!localToken && isUuid(activeCounselorId) && isUuid(activeChildId)) {
+        try {
+          const { data, error } = await supabase
+            .from('counselor_messages')
+            .select('*')
+            .eq('counselor_id', activeCounselorId)
+            .eq('child_id', activeChildId)
+            .order('created_at', { ascending: true });
+          if (!error && data && data.length > 0) {
+            data.forEach(dbm => {
+              if (belongsToConversationPair(dbm, activeCounselorId, activeChildId)) {
+                const uniqueKey = dbm.id || `${dbm.created_at}_${dbm.message}`;
+                msgMap.set(uniqueKey, dbm);
+              }
+            });
+          }
+        } catch (dbErr) { }
+      }
+
+      const combined = Array.from(msgMap.values());
+      combined.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+      setMessages(combined);
+      return combined;
     } catch (e) {
       console.log('Error fetching messages:', e);
+      return [];
     } finally {
       if (showLoading) setIsLoading(false);
     }
@@ -613,54 +742,77 @@ export const CounselorChatScreen = ({ navigation, route }) => {
     setIsSending(true);
     setInputMessage('');
 
+    const activeCounselorId = userRole === 'counselor' ? (counselorId || targetCounselor.id) : targetCounselor.id;
+    const activeChildId = userRole === 'child' ? (currentUser?.id || childId) : childId;
+    if (!activeCounselorId || !activeChildId) {
+      setIsSending(false);
+      return;
+    }
+
     const newMsg = {
       id: 'msg_' + Date.now(),
-      counselor_id: userRole === 'counselor' ? (counselorId || targetCounselor.id || 'counselor_veda') : (targetCounselor.id || 'counselor_veda'),
-      child_id: userRole === 'child' ? (currentUser?.id || 'child_user') : (childId || 'student_case'),
-      sender_id: currentUser?.id || (userRole === 'counselor' ? 'counselor_veda' : 'child_user'),
+      counselor_id: activeCounselorId,
+      child_id: activeChildId,
+      sender_id: currentUser?.id || (userRole === 'counselor' ? activeCounselorId : activeChildId),
       sender_role: userRole,
       message_type: 'text',
       message: trimmed,
       created_at: new Date().toISOString()
     };
 
-    // Optimistic UI update across all storage keys
+    // Optimistic UI update across pair-scoped storage keys
     const updated = [...messages, newMsg];
     setMessages(updated);
-    await saveMessagesAcrossKeys(updated);
+    await saveMessagesAcrossKeys(updated, null, activeCounselorId, activeChildId);
 
     try {
-      await supabase.from('counselor_messages').insert({
-        counselor_id: newMsg.counselor_id,
-        child_id: newMsg.child_id,
-        sender_id: newMsg.sender_id,
-        sender_role: newMsg.sender_role,
-        message_type: 'text',
-        message: newMsg.message,
-        created_at: newMsg.created_at
-      });
+      const localToken = await getLocalAuthToken();
+      const token = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+
+      if (token) {
+        const apiHost = getApiHost();
+        await fetch(`${apiHost}/api/counselor-chat/messages`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(newMsg)
+        });
+      }
+
+      if (!localToken && /^[0-9a-f-]{36}$/i.test(String(activeCounselorId)) && /^[0-9a-f-]{36}$/i.test(String(activeChildId))) {
+        await supabase.from('counselor_messages').insert({
+          counselor_id: newMsg.counselor_id,
+          child_id: newMsg.child_id,
+          sender_id: newMsg.sender_id,
+          sender_role: newMsg.sender_role,
+          message_type: 'text',
+          message: newMsg.message,
+          created_at: newMsg.created_at
+        });
+      }
 
       // M10: Dispatch in-app notification to the message recipient
       const recipientId = userRole === 'child' ? newMsg.counselor_id : newMsg.child_id;
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
-      const apiHost = getApiHost();
-
-      await fetch(`${apiHost}/api/notifications/trigger-alert`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token || ''}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          event_type: userRole === 'child' ? 'child_message' : 'counselor_message',
-          details: {
-            recipient_id: recipientId,
-            sender_role: userRole,
-            sender_name: userRole === 'child' ? resolvedChildName : (targetCounselor.name || 'Counselor')
-          }
-        })
-      });
+      if (token) {
+        const apiHost = getApiHost();
+        await fetch(`${apiHost}/api/notifications/trigger-alert`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            event_type: userRole === 'child' ? 'child_message' : 'counselor_message',
+            details: {
+              recipient_id: recipientId,
+              sender_role: userRole,
+              sender_name: userRole === 'child' ? resolvedChildName : (targetCounselor.name || 'Counselor')
+            }
+          })
+        });
+      }
     } catch (err) {
       console.log('Saved to local storage, db insert note:', err);
     } finally {
@@ -737,45 +889,62 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
       const updated = [...messages, meetingMsg];
       setMessages(updated);
-      await saveMessagesAcrossKeys(updated);
+      await saveMessagesAcrossKeys(updated, null, meetingMsg.counselor_id, meetingMsg.child_id);
+
+      const localToken = await getLocalAuthToken();
+      const token = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+
+      if (token) {
+        try {
+          await fetch(`${getApiHost()}/api/counselor-chat/messages`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(meetingMsg)
+          });
+        } catch (beErr) { }
+      }
 
       try {
-        await supabase.from('counselor_messages').insert({
-          counselor_id: meetingMsg.counselor_id,
-          child_id: meetingMsg.child_id,
-          sender_id: meetingMsg.sender_id,
-          sender_role: meetingMsg.sender_role,
-          message_type: 'meeting_invite',
-          message: meetingMsg.message,
-          metadata: JSON.stringify(meetingMsg.metadata),
-          created_at: meetingMsg.created_at
-        });
+        if (!localToken && /^[0-9a-f-]{36}$/i.test(String(meetingMsg.counselor_id || '')) && /^[0-9a-f-]{36}$/i.test(String(meetingMsg.child_id || ''))) {
+          await supabase.from('counselor_messages').insert({
+            counselor_id: meetingMsg.counselor_id,
+            child_id: meetingMsg.child_id,
+            sender_id: meetingMsg.sender_id,
+            sender_role: meetingMsg.sender_role,
+            message_type: 'meeting_invite',
+            message: meetingMsg.message,
+            metadata: JSON.stringify(meetingMsg.metadata),
+            created_at: meetingMsg.created_at
+          });
+        }
       } catch (e) {
         console.log('Saved meeting card locally:', e);
       }
 
       // M10: Dispatch meeting invitation notification to student
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const token = session?.access_token;
         const apiHost = getApiHost();
-
-        await fetch(`${apiHost}/api/notifications/trigger-alert`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token || ''}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            event_type: 'meeting_invite',
-            details: {
-              target_child_id: childId,
-              topic: currentMeetingTopic,
-              date: meetingDate,
-              time: currentMeetingTime
-            }
-          })
-        });
+        if (token) {
+          await fetch(`${apiHost}/api/notifications/trigger-alert`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              event_type: 'meeting_invite',
+              details: {
+                target_child_id: childId,
+                topic: currentMeetingTopic,
+                date: meetingDate,
+                time: currentMeetingTime
+              }
+            })
+          });
+        }
       } catch (notifErr) {
         console.warn('Meeting notification dispatch note:', notifErr.message);
       }
@@ -796,13 +965,17 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
   const otherPersonName = userRole === 'counselor' ? resolvedChildName : (targetCounselor.name || 'Counselor');
 
+  const isShowingDirectory = userRole === 'child' && (!targetCounselor.id || showCounselorDirectory);
+
   return (
     <View style={styles.appContainer}>
-      {isDesktop && userRole === 'child' && (
+      {userRole === 'child' && (
         <ChildSidebar
           activeTab="Counselor Chat"
           navigation={navigation}
           userName={resolvedChildName}
+          isMobileDrawerOpen={isMobileDrawerOpen}
+          onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
         />
       )}
 
@@ -812,526 +985,640 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           {/* HEADER BAR */}
-          <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => navigation.goBack()}
-        >
-          <Text style={styles.backButtonText}>← Back</Text>
-        </TouchableOpacity>
+          <View style={[styles.header, !isDesktop && styles.headerMobile]}>
+            {isDesktop ? (
+              <>
+                <TouchableOpacity
+                  style={styles.backButton}
+                  onPress={() => navigation.goBack()}
+                >
+                  <Text style={styles.backButtonText}>← {t('counselorChat.back', 'Back')}</Text>
+                </TouchableOpacity>
 
-        <View style={styles.headerTitleContainer}>
-          <View style={styles.avatarCircle}>
-            <AppIcon name={userRole === 'counselor' ? 'user' : 'counselor'} size={22} color="#7C3AED" strokeWidth={2.2} />
-          </View>
-          <View>
-            <Text style={styles.headerTitle}>{otherPersonName}</Text>
-            <Text style={styles.headerSubtitle}>
-              {userRole === 'counselor'
-                ? `${resolvedChildName} • AlphaCare Safe Chat`
-                : `${targetCounselor.qualification || 'Approved Counselor'} • AlphaCare`}
-            </Text>
-          </View>
-        </View>
-
-        {/* Action Button: Counselor can arrange meeting */}
-        {userRole === 'counselor' ? (
-          <TouchableOpacity
-            style={styles.scheduleBtn}
-            onPress={() => setIsMeetingModalVisible(true)}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-    <AppIcon name="calendar" size={15} color="#FFFFFF" strokeWidth={2.2} />
-    <Text style={styles.scheduleBtnText}>Arrange Meeting</Text>
-  </View>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            style={styles.switchCounselorHeaderBtn}
-            onPress={() => {
-              fetchApprovedCounselors();
-              setShowCounselorDirectory(prev => !prev);
-            }}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.switchCounselorHeaderBtnText}>
-              {showCounselorDirectory && targetCounselor.id ? '← Return to Chat' : 'Counselors'}
-            </Text>
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* VIEW 1: APPROVED COUNSELORS DIRECTORY (When child needs to link or wants to switch) */}
-      {userRole === 'child' && (!targetCounselor.id || showCounselorDirectory) ? (
-        <ScrollView style={styles.directoryScroll} contentContainerStyle={styles.directoryContainer}>
-          <View style={styles.directoryHeaderBox}>
-            <View style={styles.directoryIconWrap}>
-              <Text style={{ fontSize: 36 }}>🩺</Text>
-            </View>
-            <Text style={styles.directoryMainTitle}>Available Approved Counselors</Text>
-            <Text style={styles.directorySubTitle}>
-              Pehle kisi verified counselor ko link karein. Admin ne jin jin specialists ko approve kiya hai, sirf wahi yaha listed hain.
-            </Text>
-            <View style={styles.adminVerifiedPill}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-    <AppIcon name="shield" size={14} color="#059669" strokeWidth={2.2} />
-    <Text style={styles.adminVerifiedPillText}>Admin Verified & Real Counselors</Text>
-  </View>
-            </View>
-
-            {targetCounselor.id ? (
-              <TouchableOpacity
-                style={styles.cancelSwitchBtn}
-                onPress={() => setShowCounselorDirectory(false)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.cancelSwitchBtnText}>← Return to Chat with {targetCounselor.name}</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {isLoadingApproved ? (
-            <View style={{ paddingVertical: 40, alignItems: 'center' }}>
-              <ActivityIndicator size="large" color="#4F46E5" />
-              <Text style={{ marginTop: 12, color: '#64748B', fontSize: 14 }}>
-                Loading admin approved counselors...
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.directoryCardsList}>
-              {approvedCounselors.map((counselor, idx) => {
-                const isCurrentlyLinked = targetCounselor.id === counselor.user_id;
-                return (
-                  <View key={counselor.user_id || idx} style={[styles.directoryItemCard, isCurrentlyLinked && styles.directoryItemCardLinked]}>
-                    <View style={styles.directoryCardTopRow}>
-                      <View style={styles.directoryAvatarCircle}>
-                        <AppIcon name="counselor" size={32} color="#7C3AED" strokeWidth={2} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <View style={styles.directoryNameRow}>
-                          <Text style={styles.directoryCounselorName}>{counselor.full_name || counselor.name}</Text>
-                          <View style={styles.approvedPill}>
-                            <Text style={styles.approvedPillText}>✓ Admin Approved</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.directoryCounselorQual}>{counselor.qualification}</Text>
-                        <Text style={styles.directoryCounselorSpec}>🎯 Specialization: {counselor.specialization}</Text>
-                        <Text style={styles.directoryCounselorExp}>⭐ {counselor.experience} clinical experience</Text>
-                      </View>
-                    </View>
-
-                    <View style={styles.directoryCardBottomRow}>
-                      <View style={styles.liveStatusRow}>
-                        <View style={styles.greenDot} />
-                        <Text style={styles.liveStatusText}>
-                          {isCurrentlyLinked ? 'Currently Linked with you' : 'Available for 1-on-1 Safe Chat'}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={[styles.linkCounselorBtn, isCurrentlyLinked && styles.linkCounselorBtnActive]}
-                        onPress={() => handleLinkCounselor(counselor)}
-                        activeOpacity={0.85}
-                      >
-                        <Text style={styles.linkCounselorBtnText}>
-                          {isCurrentlyLinked ? '✓ Connected (Open Chat) →' : '🔗 Link & Start Chat →'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
+                <View style={styles.headerTitleContainer}>
+                  <View style={styles.avatarCircle}>
+                    <AppIcon name={userRole === 'counselor' ? 'user' : 'counselor'} size={22} color="#7C3AED" strokeWidth={2.2} />
                   </View>
-                );
-              })}
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.headerTitle} numberOfLines={1}>{otherPersonName}</Text>
+                    <Text style={styles.headerSubtitle} numberOfLines={1}>
+                      {userRole === 'counselor'
+                        ? `${resolvedChildName} • ${t('counselorChat.safeChat', 'AlphaCare Safe Chat')}`
+                        : `${targetCounselor.qualification || t('counselorChat.approvedCounselor', 'Approved Counselor')} • ${t('common.appName', 'AlphaCare')}`}
+                    </Text>
+                  </View>
+                </View>
 
-              {approvedCounselors.length === 0 && (
-                <View style={{ padding: 40, alignItems: 'center' }}>
-                  <Text style={{ fontSize: 15, color: '#64748B', textAlign: 'center' }}>
-                    No approved counselors found at the moment. Please check back shortly.
-                  </Text>
-                </View>
-              )}
-            </View>
-          )}
-        </ScrollView>
-      ) : (
-        <>
-          {/* COUNSELOR QUICK PROFILE BANNER (Visible for Student) */}
-      {userRole === 'child' && (
-        <View style={styles.profileBanner}>
-          {targetCounselor.id ? (
-            <>
-              <View style={styles.counselorHeroCard}>
-                <View style={styles.counselorHeroAvatarBox}>
-                  <AppIcon name="counselor" size={30} color="#7C3AED" strokeWidth={2} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                    <Text style={styles.counselorHeroName}>{targetCounselor.name}</Text>
-                    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                      <View style={styles.verifiedTag}>
-                        <Text style={styles.verifiedTagText}>✓ Admin Approved</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <LanguageDropdown variant="compact" />
+
+                  {userRole === 'counselor' ? (
+                    <TouchableOpacity
+                      style={styles.scheduleBtn}
+                      onPress={() => setIsMeetingModalVisible(true)}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <AppIcon name="calendar" size={15} color="#FFFFFF" strokeWidth={2.2} />
+                        <Text style={styles.scheduleBtnText}>{t('counselorChat.arrangeMeeting', 'Arrange Meeting')}</Text>
                       </View>
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
                       <TouchableOpacity
-                        style={styles.switchCounselorSmallBtn}
+                        style={{
+                          backgroundColor: '#FEE2E2',
+                          borderWidth: 1,
+                          borderColor: '#FCA5A5',
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 10,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                        }}
                         onPress={() => {
-                          fetchApprovedCounselors();
-                          setShowCounselorDirectory(true);
+                          navigation.navigate('ChildDashboard');
                         }}
                         activeOpacity={0.8}
                       >
-                        <Text style={styles.switchCounselorSmallBtnText}>Change</Text>
+                        <Text style={{ color: '#991B1B', fontSize: 11, fontWeight: '800' }}>🛡️ Report Concern</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.switchCounselorHeaderBtn}
+                        onPress={() => {
+                          fetchApprovedCounselors();
+                          setShowCounselorDirectory(prev => !prev);
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.switchCounselorHeaderBtnText}>
+                          {showCounselorDirectory && targetCounselor.id ? t('counselorChat.returnToChat', '← Return to Chat') : t('counselorChat.counselors', 'Counselors')}
+                        </Text>
                       </TouchableOpacity>
                     </View>
-                  </View>
-                  <Text style={styles.counselorHeroQual}>
-                    {targetCounselor.qualification || 'Certified Clinical Counselor'}
-                  </Text>
-                  <View style={styles.counselorHeroMetaRow}>
-                    <Text style={styles.counselorHeroExp}>⭐ {targetCounselor.experience || 'Licensed Practitioner'}</Text>
-                    <Text style={styles.counselorHeroDot}>•</Text>
-                    <Text style={styles.counselorHeroSpec}>{targetCounselor.specialization || 'Child & Adolescent Emotional Wellbeing'}</Text>
-                  </View>
+                  )}
                 </View>
-              </View>
-              <View style={styles.counselorHeroTipBox}>
-                <Text style={styles.counselorHeroTipText}>
-                  <Text style={{ fontWeight: '800' }}>Direct Support Channel:</Text> {targetCounselor.name} is available here for confidential guidance and video consultation.
-                </Text>
-              </View>
-            </>
-          ) : (
-            <View style={[styles.counselorHeroCard, { backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}>
-              <View style={[styles.counselorHeroAvatarBox, { backgroundColor: '#EDE9FE' }]}>
-                <AppIcon name="counselor" size={30} color="#7C3AED" strokeWidth={2} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                  <Text style={[styles.counselorHeroName, { color: '#4338CA' }]}>No Counselor Linked Yet</Text>
-                  <View style={styles.verifiedTag}>
-                    <Text style={styles.verifiedTagText}>Link Required</Text>
+              </>
+            ) : (
+              <>
+                <View style={styles.mobileHeaderTopRow}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    {userRole === 'child' && (
+                      <TouchableOpacity
+                        style={styles.mobileMenuBtn}
+                        onPress={() => setIsMobileDrawerOpen(true)}
+                        activeOpacity={0.75}
+                      >
+                        <AppIcon name="menu" size={18} color="#1E293B" strokeWidth={2.2} />
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={[styles.backButton, { paddingHorizontal: 10, paddingVertical: 6 }]}
+                      onPress={() => navigation.goBack()}
+                    >
+                      <Text style={styles.backButtonText}>← {t('counselorChat.back', 'Back')}</Text>
+                    </TouchableOpacity>
                   </View>
-                </View>
-                <Text style={[styles.counselorHeroQual, { color: '#64748B', marginTop: 2 }]}>
-                  Pehle niche diye gaye Admin-Approved counselors mein se kisi ko link karein. Uske baad aap unse 1-on-1 confidential chat kar sakte hain.
-                </Text>
-                <TouchableOpacity
-                  style={styles.linkBannerBtn}
-                  onPress={() => {
-                    fetchApprovedCounselors();
-                    setShowCounselorDirectory(true);
-                  }}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.linkBannerBtnText}>🔗 Choose an Approved Counselor Below ↓</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-        </View>
-      )}
 
-      {/* MESSAGES LIST */}
-      <ScrollView
-        ref={scrollViewRef}
-        style={styles.messagesScroll}
-        contentContainerStyle={styles.messagesContainer}
-      >
-        {isLoading ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#6E56D6" />
-            <Text style={styles.loadingText}>Loading secure chat...</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <LanguageDropdown variant="compact" />
+                    {userRole === 'counselor' ? (
+                      <TouchableOpacity
+                        style={styles.scheduleBtn}
+                        onPress={() => setIsMeetingModalVisible(true)}
+                      >
+                        <AppIcon name="calendar" size={15} color="#FFFFFF" strokeWidth={2.2} />
+                      </TouchableOpacity>
+                    ) : (
+                      <>
+                        <TouchableOpacity
+                          style={styles.mobileReportIconBtn}
+                          onPress={() => navigation.navigate('ChildDashboard')}
+                          activeOpacity={0.8}
+                          accessibilityLabel="Report Concern"
+                        >
+                          <AppIcon name="shield" size={15} color="#B91C1C" strokeWidth={2.2} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.switchCounselorHeaderBtn}
+                          onPress={() => {
+                            fetchApprovedCounselors();
+                            setShowCounselorDirectory(prev => !prev);
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.switchCounselorHeaderBtnText}>
+                            {showCounselorDirectory && targetCounselor.id ? t('counselorChat.returnToChat', '← Chat') : t('counselorChat.counselors', 'Counselors')}
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
+                </View>
+
+                {!isShowingDirectory && (
+                  <View style={styles.headerTitleContainerMobile}>
+                    <View style={styles.avatarCircle}>
+                      <AppIcon name={userRole === 'counselor' ? 'user' : 'counselor'} size={20} color="#7C3AED" strokeWidth={2.2} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.headerTitle} numberOfLines={1}>{otherPersonName}</Text>
+                      <Text style={styles.headerSubtitle} numberOfLines={1}>
+                        {userRole === 'counselor'
+                          ? `${resolvedChildName} • ${t('counselorChat.safeChat', 'AlphaCare Safe Chat')}`
+                          : `${targetCounselor.qualification || t('counselorChat.approvedCounselor', 'Approved Counselor')} • ${t('common.appName', 'AlphaCare')}`}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </>
+            )}
           </View>
-        ) : messages.length === 0 ? (
-          userRole === 'child' && !targetCounselor.id ? (
-            <View style={styles.availableInlineSection}>
-              <View style={styles.availableInlineHeader}>
-                <View>
-                  <Text style={styles.availableInlineTitle}>Available Approved Counselors 🩺</Text>
-                  <Text style={styles.availableInlineSub}>
-                    Admin ne jin jin verified specialists ko approval diya hai, unme se kisi ko select karein:
-                  </Text>
+
+          {/* VIEW 1: APPROVED COUNSELORS DIRECTORY (When child needs to link or wants to switch) */}
+          {userRole === 'child' && (!targetCounselor.id || showCounselorDirectory) ? (
+            <ScrollView style={styles.directoryScroll} contentContainerStyle={styles.directoryContainer}>
+              <View style={styles.directoryHeaderBox}>
+                <View style={styles.directoryIconWrap}>
+                  <Text style={{ fontSize: 36 }}>🩺</Text>
                 </View>
-                <View style={styles.inlineAdminBadge}>
-                  <Text style={styles.inlineAdminBadgeText}>🛡️ Admin Verified</Text>
+                <Text style={styles.directoryMainTitle}>{t('counselorChat.availableCounselors', 'Available Approved Counselors')}</Text>
+                <Text style={styles.directorySubTitle}>
+                  {t('counselorChat.directorySub', 'Select a verified child counselor to start confidential 1-on-1 support.')}
+                </Text>
+                <View style={styles.adminVerifiedPill}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <AppIcon name="shield" size={14} color="#059669" strokeWidth={2.2} />
+                    <Text style={styles.adminVerifiedPillText}>{t('counselorChat.adminVerified', 'Admin Verified & Real Counselors')}</Text>
+                  </View>
                 </View>
+
+                {targetCounselor.id ? (
+                  <TouchableOpacity
+                    style={styles.cancelSwitchBtn}
+                    onPress={() => setShowCounselorDirectory(false)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.cancelSwitchBtnText}>{t('counselorChat.returnToChatWith', { name: targetCounselor.name, defaultValue: `← Return to Chat with ${targetCounselor.name}` })}</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
 
               {isLoadingApproved ? (
-                <View style={{ paddingVertical: 30, alignItems: 'center' }}>
+                <View style={{ paddingVertical: 40, alignItems: 'center' }}>
                   <ActivityIndicator size="large" color="#4F46E5" />
-                  <Text style={{ marginTop: 10, color: '#64748B', fontSize: 13 }}>Loading approved counselors...</Text>
+                  <Text style={{ marginTop: 12, color: '#64748B', fontSize: 14 }}>
+                    {t('counselorChat.loadingCounselors', 'Loading approved counselors...')}
+                  </Text>
                 </View>
               ) : (
-                <View style={styles.inlineCardsList}>
-                  {approvedCounselors.map((counselor, idx) => (
-                    <View key={counselor.user_id || idx} style={styles.inlineCounselorCard}>
-                      <View style={styles.inlineCounselorTopRow}>
-                        <View style={styles.inlineAvatarCircle}>
-                          <AppIcon name="counselor" size={28} color="#7C3AED" strokeWidth={2} />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <View style={styles.inlineNameRow}>
-                            <Text style={styles.inlineCounselorName}>{counselor.full_name || counselor.name}</Text>
-                            <View style={styles.approvedPillSmall}>
-                              <Text style={styles.approvedPillSmallText}>✓ Admin Approved</Text>
-                            </View>
+                <View style={styles.directoryCardsList}>
+                  {approvedCounselors.map((counselor, idx) => {
+                    const isCurrentlyLinked = targetCounselor.id === counselor.user_id;
+                    return (
+                      <View key={counselor.user_id || idx} style={[styles.directoryItemCard, isCurrentlyLinked && styles.directoryItemCardLinked]}>
+                        <View style={styles.directoryCardTopRow}>
+                          <View style={styles.directoryAvatarCircle}>
+                            <AppIcon name="counselor" size={32} color="#7C3AED" strokeWidth={2} />
                           </View>
-                          <Text style={styles.inlineCounselorQual}>{counselor.qualification}</Text>
-                          <Text style={styles.inlineCounselorSpec}>🎯 {counselor.specialization}</Text>
-                          <Text style={styles.inlineCounselorExp}>⭐ {counselor.experience} clinical experience</Text>
+                          <View style={{ flex: 1 }}>
+                            <View style={styles.directoryNameRow}>
+                              <Text style={styles.directoryCounselorName}>{counselor.full_name || counselor.name}</Text>
+                              <View style={styles.approvedPill}>
+                                <Text style={styles.approvedPillText}>{t('counselorChat.adminApproved', '✓ Admin Approved')}</Text>
+                              </View>
+                            </View>
+                            <Text style={styles.directoryCounselorQual}>{counselor.qualification}</Text>
+                            <Text style={styles.directoryCounselorSpec}>{t('counselorChat.specialization', { spec: counselor.specialization, defaultValue: `🎯 Specialization: ${counselor.specialization}` })}</Text>
+                            <Text style={styles.directoryCounselorExp}>{t('counselorChat.clinicalExp', { exp: counselor.experience, defaultValue: `⭐ ${counselor.experience} clinical experience` })}</Text>
+                          </View>
                         </View>
-                      </View>
 
-                      <View style={styles.inlineCardBottomRow}>
-                        <View style={styles.liveStatusRow}>
-                          <View style={styles.greenDot} />
-                          <Text style={styles.liveStatusText}>Available for Safe Chat</Text>
+                        <View style={styles.directoryCardBottomRow}>
+                          <View style={styles.liveStatusRow}>
+                            <View style={styles.greenDot} />
+                            <Text style={styles.liveStatusText}>
+                              {isCurrentlyLinked ? t('counselorChat.currentlyLinked', 'Currently Linked with you') : t('counselorChat.availableForChat', 'Available for 1-on-1 Safe Chat')}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={[styles.linkCounselorBtn, isCurrentlyLinked && styles.linkCounselorBtnActive]}
+                            onPress={() => handleLinkCounselor(counselor)}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={styles.linkCounselorBtnText}>
+                              {isCurrentlyLinked ? t('counselorChat.connectedOpenChat', '✓ Connected (Open Chat) →') : t('counselorChat.linkStartChat', '🔗 Link & Start Chat →')}
+                            </Text>
+                          </TouchableOpacity>
                         </View>
-                        <TouchableOpacity
-                          style={styles.inlineLinkBtn}
-                          onPress={() => handleLinkCounselor(counselor)}
-                          activeOpacity={0.85}
-                        >
-                          <Text style={styles.inlineLinkBtnText}>🔗 Link & Chat with {counselor.name ? counselor.name.split(' ')[0] : 'Counselor'} →</Text>
-                        </TouchableOpacity>
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
 
                   {approvedCounselors.length === 0 && (
-                    <View style={{ padding: 24, alignItems: 'center' }}>
-                      <Text style={{ fontSize: 14, color: '#64748B' }}>Loading verified counselors list...</Text>
+                    <View style={{ padding: 40, alignItems: 'center' }}>
+                      <Text style={{ fontSize: 15, color: '#64748B', textAlign: 'center' }}>
+                        {t('counselorChat.noCounselorsFound', 'No approved counselors found at the moment. Please check back shortly.')}
+                      </Text>
                     </View>
                   )}
                 </View>
               )}
-            </View>
-          ) : (
-            <View style={styles.emptyState}>
-              <View style={{ marginBottom: 12 }}><AppIcon name="chat" size={44} color="#C4B5FD" strokeWidth={1.8} /></View>
-              <Text style={styles.emptyTitle}>Start your confidential conversation</Text>
-              <Text style={styles.emptySub}>
-                {userRole === 'child'
-                  ? 'Your counselor can view your shared report and offer tailored guidance or arrange a video meeting.'
-                  : 'Greet the student, review their shared check-in, and provide caring mental health support.'}
-              </Text>
-            </View>
-          )
-        ) : (
-          messages.map((msg, idx) => {
-            const isMe = msg.sender_role === userRole;
-            const parsedMeta = typeof msg.metadata === 'string' ? JSON.parse(msg.metadata || '{}') : (msg.metadata || {});
-
-            if (msg.message_type === 'report_share' || msg.reportData) {
-              const rep = msg.reportData || {};
-              return (
-                <View key={msg.id || idx} style={styles.reportCardBubble}>
-                  <View style={styles.reportCardHeader}>
-                    <Text style={styles.reportCardBadge}>📊 SHARED WELLNESS REPORT</Text>
-                    <Text style={styles.reportCardDate}>
-                      {new Date(msg.created_at).toLocaleDateString()}
-                    </Text>
-                  </View>
-                  <Text style={styles.reportLevelText}>{rep.level || 'Assessment Result'}</Text>
-                  <Text style={styles.reportScoreText}>Overall Stress Score: {rep.score || '—'}/60</Text>
-                  <Text style={styles.reportDescText}>{rep.description || 'Check-in shared with counselor for guidance.'}</Text>
-                  <View style={styles.reportTipsBox}>
-                    <Text style={styles.reportTipsTitle}>Auto-generated Insights:</Text>
-                    {(rep.tips || [
-                      'Routine check-in completed',
-                      'Counselor support requested'
-                    ]).slice(0, 2).map((tip, i) => (
-                      <Text key={i} style={styles.reportTipItem}>• {tip}</Text>
-                    ))}
-                  </View>
-                  <Text style={styles.reportSentBy}>
-                    Shared by {resolvedChildName}
-                  </Text>
-                </View>
-              );
-            }
-
-            if (msg.message_type === 'meeting_invite' || parsedMeta.date) {
-              return (
-                <View key={msg.id || idx} style={styles.meetingCardBubble}>
-                  <View style={styles.meetingCardHeader}>
-                    <Text style={styles.meetingIcon}>🗓️</Text>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.meetingCardTitle}>{parsedMeta.topic || 'Counseling Session Scheduled'}</Text>
-                      <Text style={styles.meetingCardSub}>One-on-One Guided Consultation</Text>
-                    </View>
-                    <View style={styles.confirmedPill}>
-                      <Text style={styles.confirmedPillText}>Confirmed</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.meetingDetailsBox}>
-                    <Text style={styles.meetingDetailRow}>
-                      📅 <Text style={{ fontWeight: '800' }}>Date:</Text> {parsedMeta.date || 'Tomorrow'}
-                    </Text>
-                    <Text style={styles.meetingDetailRow}>
-                      ⏰ <Text style={{ fontWeight: '800' }}>Time:</Text> {parsedMeta.time || '11:00 AM'}
-                    </Text>
-                    {parsedMeta.link ? (
-                      <TouchableOpacity
-                        style={{ backgroundColor: '#2563EB', paddingVertical: 11, paddingHorizontal: 18, borderRadius: 10, marginTop: 12, alignItems: 'center' }}
-                        onPress={() => {
-                          let rawLink = (parsedMeta.link || '').trim();
-                          let finalUrl = rawLink;
-
-                          // Google Meet expects format meet.google.com/xxx-yyyy-zzz. Custom names like /alphacare-session trigger "Invalid video call name".
-                          // If invalid meet link detected, open secure Jitsi free instant meeting room:
-                          if (!rawLink || rawLink.includes('alphacare-session') || !rawLink.startsWith('http')) {
-                            finalUrl = 'https://meet.jit.si/AlphaCare-Counseling-Session';
-                          }
-
-                          if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                            window.open(finalUrl, '_blank', 'noopener,noreferrer');
-                          } else {
-                            Alert.alert('Join Meeting', `Opening consultation meeting room:\n${finalUrl}`);
-                          }
-                        }}
-                      >
-                        <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>📹 Join Video Call Now</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-
-                  <Text style={styles.meetingCardFooter}>
-                    Arranged by Counselor {targetCounselor.name}
-                  </Text>
-                </View>
-              );
-            }
-
-            // Normal text message
-            return (
-              <View
-                key={msg.id || idx}
-                style={[
-                  styles.messageBubble,
-                  isMe ? styles.myBubble : styles.otherBubble
-                ]}
-              >
-                <Text style={[styles.bubbleSenderLabel, isMe && { color: '#EDE9FE' }]}>
-                  {isMe ? 'You' : otherPersonName}
-                </Text>
-                <Text style={[styles.messageText, isMe ? styles.myMessageText : styles.otherMessageText]}>
-                  {msg.message}
-                </Text>
-                <Text style={[styles.messageTime, isMe ? styles.myMessageTime : styles.otherMessageTime]}>
-                  {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </Text>
-              </View>
-            );
-          })
-        )}
-      </ScrollView>
-
-      {/* INPUT AREA */}
-      <View style={styles.inputArea}>
-        {userRole === 'counselor' && (
-          <TouchableOpacity
-            style={styles.quickMeetingBtn}
-            onPress={() => setIsMeetingModalVisible(true)}
-            title="Arrange Meeting"
-          >
-            <AppIcon name="calendar" size={18} color="#7C3AED" strokeWidth={2.2} />
-          </TouchableOpacity>
-        )}
-        <TextInput
-          style={styles.textInput}
-          placeholder={userRole === 'child' && !targetCounselor.id ? 'Pehle upar kisi counselor ko link karein...' : `Message ${otherPersonName}...`}
-          placeholderTextColor="#94A3B8"
-          value={inputMessage}
-          onChangeText={setInputMessage}
-          onSubmitEditing={handleSendMessage}
-        />
-        <TouchableOpacity
-          style={[styles.sendBtn, (!inputMessage.trim() || isSending) && styles.sendBtnDisabled]}
-          disabled={!inputMessage.trim() || isSending}
-          onPress={handleSendMessage}
-        >
-          {isSending ? (
-            <ActivityIndicator size="small" color="#FFFFFF" />
-          ) : (
-            <AppIcon name="send" size={16} color="#FFFFFF" strokeWidth={2.2} />
-          )}
-        </TouchableOpacity>
-      </View>
-
-      
-        </>
-      )}
-
-      {/* ARRANGE MEETING MODAL (FOR COUNSELOR) */}
-      <Modal
-        visible={isMeetingModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setIsMeetingModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalBox}>
-            <View style={styles.modalHeader}>
-              <View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-    <AppIcon name="calendar" size={20} color="#6366F1" strokeWidth={2.2} />
-    <Text style={styles.modalTitle}>Arrange Counseling Session</Text>
-  </View>
-                <Text style={styles.modalSub}>With patient {resolvedChildName}</Text>
-              </View>
-              <TouchableOpacity onPress={() => setIsMeetingModalVisible(false)}>
-                <Text style={styles.modalClose}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.modalBody}>
-              <Text style={styles.formLabel}>Session Topic</Text>
-              <TextInput
-                style={styles.formInput}
-                value={meetingTopic}
-                onChangeText={setMeetingTopic}
-                placeholder="e.g. Wellness check-in & stress coping"
-              />
-
-              <Text style={styles.formLabel}>Date (YYYY-MM-DD)</Text>
-              <TextInput
-                style={styles.formInput}
-                value={meetingDate}
-                onChangeText={setMeetingDate}
-                placeholder="2026-09-15"
-              />
-
-              <Text style={styles.formLabel}>Time</Text>
-              <TextInput
-                style={styles.formInput}
-                value={meetingTime}
-                onChangeText={setMeetingTime}
-                placeholder="11:00 AM"
-              />
-
-              <Text style={styles.formLabel}>Google Meet / Room Link</Text>
-              <TextInput
-                style={styles.formInput}
-                value={meetingLink}
-                onChangeText={setMeetingLink}
-                placeholder="https://meet.google.com/..."
-              />
-
-              <TouchableOpacity
-                style={[styles.confirmMeetingBtn, isSchedulingMeeting && { opacity: 0.7 }]}
-                disabled={isSchedulingMeeting}
-                onPress={handleScheduleMeeting}
-              >
-                {isSchedulingMeeting ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.confirmMeetingBtnText}>Confirm & Post In Chat</Text>
-                )}
-              </TouchableOpacity>
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+          ) : (
+            <>
+              {/* COUNSELOR QUICK PROFILE BANNER (Visible for Student) */}
+              {userRole === 'child' && (
+                <View style={styles.profileBanner}>
+                  {targetCounselor.id ? (
+                    <>
+                      <View style={styles.counselorHeroCard}>
+                        <View style={styles.counselorHeroAvatarBox}>
+                          <AppIcon name="counselor" size={30} color="#7C3AED" strokeWidth={2} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                            <Text style={styles.counselorHeroName}>{targetCounselor.name}</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                              <View style={styles.verifiedTag}>
+                                <Text style={styles.verifiedTagText}>{t('counselorChat.adminApproved', '✓ Admin Approved')}</Text>
+                              </View>
+                              <TouchableOpacity
+                                style={styles.switchCounselorSmallBtn}
+                                onPress={() => {
+                                  fetchApprovedCounselors();
+                                  setShowCounselorDirectory(true);
+                                }}
+                                activeOpacity={0.8}
+                              >
+                                <Text style={styles.switchCounselorSmallBtnText}>{t('counselorChat.change', 'Change')}</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                          <Text style={styles.counselorHeroQual}>
+                            {targetCounselor.qualification || 'Certified Clinical Counselor'}
+                          </Text>
+                          <View style={styles.counselorHeroMetaRow}>
+                            <Text style={styles.counselorHeroExp}>{t('counselorChat.clinicalExp', { exp: targetCounselor.experience || 'Licensed Practitioner', defaultValue: `⭐ ${targetCounselor.experience || 'Licensed Practitioner'}` })}</Text>
+                            <Text style={styles.counselorHeroDot}>•</Text>
+                            <Text style={styles.counselorHeroSpec}>{targetCounselor.specialization || 'Child & Adolescent Emotional Wellbeing'}</Text>
+                          </View>
+                        </View>
+                      </View>
+                      <View style={styles.counselorHeroTipBox}>
+                        <Text style={styles.counselorHeroTipText}>
+                          <Text style={{ fontWeight: '800' }}>{t('counselorChat.directSupport', 'Direct Support Channel:')}</Text> {t('counselorChat.directSupportDesc', { name: targetCounselor.name, defaultValue: `${targetCounselor.name} is available here for confidential guidance and video consultation.` })}
+                        </Text>
+                      </View>
+                    </>
+                  ) : (
+                    <View style={[styles.counselorHeroCard, { backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}>
+                      <View style={[styles.counselorHeroAvatarBox, { backgroundColor: '#EDE9FE' }]}>
+                        <AppIcon name="counselor" size={30} color="#7C3AED" strokeWidth={2} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                          <Text style={[styles.counselorHeroName, { color: '#4338CA' }]}>{t('counselorChat.noCounselorLinked', 'No Counselor Linked Yet')}</Text>
+                          <View style={styles.verifiedTag}>
+                            <Text style={styles.verifiedTagText}>{t('counselorChat.linkRequired', 'Link Required')}</Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.counselorHeroQual, { color: '#64748B', marginTop: 2 }]}>
+                          {t('counselorChat.chooseCounselorPrompt', 'Please select an admin-approved counselor from the list below to begin your confidential chat.')}
+                        </Text>
+                        <TouchableOpacity
+                          style={styles.linkBannerBtn}
+                          onPress={() => {
+                            fetchApprovedCounselors();
+                            setShowCounselorDirectory(true);
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.linkBannerBtnText}>{t('counselorChat.chooseCounselorBelow', '🔗 Choose an Approved Counselor Below ↓')}</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {/* MESSAGES LIST */}
+              <ScrollView
+                ref={scrollViewRef}
+                style={styles.messagesScroll}
+                contentContainerStyle={styles.messagesContainer}
+              >
+                {isLoading ? (
+                  <View style={styles.loadingContainer}>
+                    <ActivityIndicator size="large" color="#6E56D6" />
+                    <Text style={styles.loadingText}>{t('counselorChat.loadingChat', 'Loading secure chat...')}</Text>
+                  </View>
+                ) : messages.length === 0 ? (
+                  userRole === 'child' && !targetCounselor.id ? (
+                    <View style={styles.availableInlineSection}>
+                      <View style={styles.availableInlineHeader}>
+                        <View>
+                          <Text style={styles.availableInlineTitle}>{t('counselorChat.availableCounselors', 'Available Approved Counselors')} 🩺</Text>
+                          <Text style={styles.availableInlineSub}>
+                            {t('counselorChat.chooseCounselorPrompt', 'Please select an admin-approved counselor from the list below to begin your confidential chat.')}
+                          </Text>
+                        </View>
+                        <View style={styles.inlineAdminBadge}>
+                          <Text style={styles.inlineAdminBadgeText}>🛡️ {t('counselorChat.adminApproved', 'Admin Verified')}</Text>
+                        </View>
+                      </View>
+
+                      {isLoadingApproved ? (
+                        <View style={{ paddingVertical: 30, alignItems: 'center' }}>
+                          <ActivityIndicator size="large" color="#4F46E5" />
+                          <Text style={{ marginTop: 10, color: '#64748B', fontSize: 13 }}>{t('counselorChat.loadingCounselors', 'Loading approved counselors...')}</Text>
+                        </View>
+                      ) : (
+                        <View style={styles.inlineCardsList}>
+                          {approvedCounselors.map((counselor, idx) => (
+                            <View key={counselor.user_id || idx} style={styles.inlineCounselorCard}>
+                              <View style={styles.inlineCounselorTopRow}>
+                                <View style={styles.inlineAvatarCircle}>
+                                  <AppIcon name="counselor" size={28} color="#7C3AED" strokeWidth={2} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                  <View style={styles.inlineNameRow}>
+                                    <Text style={styles.inlineCounselorName}>{counselor.full_name || counselor.name}</Text>
+                                    <View style={styles.approvedPillSmall}>
+                                      <Text style={styles.approvedPillSmallText}>{t('counselorChat.adminApproved', '✓ Admin Approved')}</Text>
+                                    </View>
+                                  </View>
+                                  <Text style={styles.inlineCounselorQual}>{counselor.qualification}</Text>
+                                  <Text style={styles.inlineCounselorSpec}>{t('counselorChat.specialization', { spec: counselor.specialization, defaultValue: `🎯 Specialization: ${counselor.specialization}` })}</Text>
+                                  <Text style={styles.inlineCounselorExp}>{t('counselorChat.clinicalExp', { exp: counselor.experience, defaultValue: `⭐ ${counselor.experience} clinical experience` })}</Text>
+                                </View>
+                              </View>
+
+                              <View style={styles.inlineCardBottomRow}>
+                                <View style={styles.liveStatusRow}>
+                                  <View style={styles.greenDot} />
+                                  <Text style={styles.liveStatusText}>{t('counselorChat.availableForChat', 'Available for Safe Chat')}</Text>
+                                </View>
+                                <TouchableOpacity
+                                  style={styles.inlineLinkBtn}
+                                  onPress={() => handleLinkCounselor(counselor)}
+                                  activeOpacity={0.85}
+                                >
+                                  <Text style={styles.inlineLinkBtnText}>{t('counselorChat.linkStartChat', '🔗 Link & Start Chat →')}</Text>
+                                </TouchableOpacity>
+                              </View>
+                            </View>
+                          ))}
+
+                          {approvedCounselors.length === 0 && (
+                            <View style={{ padding: 24, alignItems: 'center' }}>
+                              <Text style={{ fontSize: 14, color: '#64748B' }}>{t('counselorChat.loadingCounselors', 'Loading verified counselors list...')}</Text>
+                            </View>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  ) : (
+                    <View style={styles.emptyState}>
+                      <View style={{ marginBottom: 12 }}><AppIcon name="chat" size={44} color="#C4B5FD" strokeWidth={1.8} /></View>
+                      <Text style={styles.emptyTitle}>{t('counselorChat.emptyTitle', 'Start your confidential conversation')}</Text>
+                      <Text style={styles.emptySub}>
+                        {userRole === 'child'
+                          ? t('counselorChat.emptyChildSub', 'Your counselor can view your shared report and offer tailored guidance or arrange a video meeting.')
+                          : t('counselorChat.emptyCounselorSub', 'Greet the student, review their shared check-in, and provide caring mental health support.')}
+                      </Text>
+                    </View>
+                  )
+                ) : (
+                  messages.map((msg, idx) => {
+                    const isMe = msg.sender_role === userRole;
+                    const parsedMeta = typeof msg.metadata === 'string' ? JSON.parse(msg.metadata || '{}') : (msg.metadata || {});
+
+                    if (msg.message_type === 'report_share' || msg.reportData || parsedMeta.reportData) {
+                      const rep = msg.reportData || parsedMeta.reportData || {};
+                      return (
+                        <View key={msg.id || idx} style={styles.reportCardBubble}>
+                          <View style={styles.reportCardHeader}>
+                            <Text style={styles.reportCardBadge}>{t('counselorChat.sharedWellnessReport', '📊 SHARED WELLNESS REPORT')}</Text>
+                            <Text style={styles.reportCardDate}>
+                              {new Date(msg.created_at).toLocaleDateString()}
+                            </Text>
+                          </View>
+                          <Text style={styles.reportLevelText}>{rep.level || 'Assessment Result'}</Text>
+                          <Text style={styles.reportScoreText}>{t('counselorChat.overallStressScore', { score: rep.score || '—', defaultValue: `Overall Stress Score: ${rep.score || '—'}/60` })}</Text>
+                          <Text style={styles.reportDescText}>{rep.description || t('counselorChat.checkinSharedDesc', 'Check-in shared with counselor for guidance.')}</Text>
+                          <View style={styles.reportTipsBox}>
+                            <Text style={styles.reportTipsTitle}>{t('counselorChat.autoInsights', 'Auto-generated Insights:')}</Text>
+                            {(rep.tips || [
+                              'Routine check-in completed',
+                              'Counselor support requested'
+                            ]).slice(0, 2).map((tip, i) => (
+                              <Text key={i} style={styles.reportTipItem}>• {tip}</Text>
+                            ))}
+                          </View>
+                          <Text style={styles.reportSentBy}>
+                            {t('counselorChat.sharedBy', { name: resolvedChildName, defaultValue: `Shared by ${resolvedChildName}` })}
+                          </Text>
+                        </View>
+                      );
+                    }
+
+                    if (msg.message_type === 'meeting_invite' || parsedMeta.date) {
+                      return (
+                        <View key={msg.id || idx} style={styles.meetingCardBubble}>
+                          <View style={styles.meetingCardHeader}>
+                            <Text style={styles.meetingIcon}>🗓️</Text>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.meetingCardTitle}>{parsedMeta.topic || t('counselorChat.sessionScheduled', 'Counseling Session Scheduled')}</Text>
+                              <Text style={styles.meetingCardSub}>{t('counselorChat.guidedConsultation', 'One-on-One Guided Consultation')}</Text>
+                            </View>
+                            <View style={styles.confirmedPill}>
+                              <Text style={styles.confirmedPillText}>{t('counselorChat.confirmed', 'Confirmed')}</Text>
+                            </View>
+                          </View>
+
+                          <View style={styles.meetingDetailsBox}>
+                            <Text style={styles.meetingDetailRow}>
+                              📅 <Text style={{ fontWeight: '800' }}>{t('counselorChat.dateLabel', 'Date:')}</Text> {parsedMeta.date || 'Tomorrow'}
+                            </Text>
+                            <Text style={styles.meetingDetailRow}>
+                              ⏰ <Text style={{ fontWeight: '800' }}>{t('counselorChat.timeLabel', 'Time:')}</Text> {parsedMeta.time || '11:00 AM'}
+                            </Text>
+                            {parsedMeta.link ? (
+                              <TouchableOpacity
+                                style={{ backgroundColor: '#2563EB', paddingVertical: 11, paddingHorizontal: 18, borderRadius: 10, marginTop: 12, alignItems: 'center' }}
+                                onPress={() => {
+                                  let rawLink = (parsedMeta.link || '').trim();
+                                  let finalUrl = rawLink;
+
+                                  // Google Meet expects format meet.google.com/xxx-yyyy-zzz. Custom names like /alphacare-session trigger "Invalid video call name".
+                                  // If invalid meet link detected, open secure Jitsi free instant meeting room:
+                                  if (!rawLink || rawLink.includes('alphacare-session') || !rawLink.startsWith('http')) {
+                                    finalUrl = 'https://meet.jit.si/AlphaCare-Counseling-Session';
+                                  }
+
+                                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                                    window.open(finalUrl, '_blank', 'noopener,noreferrer');
+                                  } else {
+                                    Alert.alert('Join Meeting', `Opening consultation meeting room:\n${finalUrl}`);
+                                  }
+                                }}
+                              >
+                                <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>{t('counselorChat.joinVideoCall', '📹 Join Video Call Now')}</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+
+                          <Text style={styles.meetingCardFooter}>
+                            {t('counselorChat.arrangedBy', { name: targetCounselor.name, defaultValue: `Arranged by Counselor ${targetCounselor.name}` })}
+                          </Text>
+                        </View>
+                      );
+                    }
+
+                    // Normal text message
+                    return (
+                      <View
+                        key={msg.id || idx}
+                        style={[
+                          styles.messageBubble,
+                          isMe ? styles.myBubble : styles.otherBubble
+                        ]}
+                      >
+                        <Text style={[styles.bubbleSenderLabel, isMe && { color: '#EDE9FE' }]}>
+                          {isMe ? t('counselorChat.you', 'You') : otherPersonName}
+                        </Text>
+                        <Text style={[styles.messageText, isMe ? styles.myMessageText : styles.otherMessageText]}>
+                          {msg.message}
+                        </Text>
+                        <Text style={[styles.messageTime, isMe ? styles.myMessageTime : styles.otherMessageTime]}>
+                          {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </Text>
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+
+              {/* INPUT AREA */}
+              <View style={styles.inputArea}>
+                {userRole === 'counselor' && (
+                  <TouchableOpacity
+                    style={styles.quickMeetingBtn}
+                    onPress={() => setIsMeetingModalVisible(true)}
+                    title={t('counselorChat.arrangeMeeting', 'Arrange Meeting')}
+                  >
+                    <AppIcon name="calendar" size={18} color="#7C3AED" strokeWidth={2.2} />
+                  </TouchableOpacity>
+                )}
+                <TextInput
+                  style={styles.textInput}
+                  placeholder={userRole === 'child' && !targetCounselor.id ? t('counselorChat.linkFirstPrompt', 'Please link an approved counselor above first...') : t('counselorChat.messagePlaceholder', { name: otherPersonName, defaultValue: `Message ${otherPersonName}...` })}
+                  placeholderTextColor="#94A3B8"
+                  value={inputMessage}
+                  onChangeText={setInputMessage}
+                  onSubmitEditing={handleSendMessage}
+                />
+                <TouchableOpacity
+                  style={[styles.sendBtn, (!inputMessage.trim() || isSending) && styles.sendBtnDisabled]}
+                  disabled={!inputMessage.trim() || isSending}
+                  onPress={handleSendMessage}
+                >
+                  {isSending ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <AppIcon name="send" size={16} color="#FFFFFF" strokeWidth={2.2} />
+                  )}
+                </TouchableOpacity>
+              </View>
+
+
+            </>
+          )}
+
+          {/* ARRANGE MEETING MODAL (FOR COUNSELOR) */}
+          <Modal
+            visible={isMeetingModalVisible}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setIsMeetingModalVisible(false)}
+          >
+            <View style={styles.modalOverlay}>
+              <View style={styles.modalBox}>
+                <View style={styles.modalHeader}>
+                  <View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <AppIcon name="calendar" size={20} color="#6366F1" strokeWidth={2.2} />
+                      <Text style={styles.modalTitle}>{t('counselorChat.scheduleSessionTitle', 'Arrange Counseling Session')}</Text>
+                    </View>
+                    <Text style={styles.modalSub}>{t('counselorChat.withPatient', { name: resolvedChildName, defaultValue: `With patient ${resolvedChildName}` })}</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setIsMeetingModalVisible(false)}>
+                    <Text style={styles.modalClose}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView contentContainerStyle={styles.modalBody}>
+                  <Text style={styles.formLabel}>{t('counselorChat.sessionTopic', 'Session Topic')}</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    value={meetingTopic}
+                    onChangeText={setMeetingTopic}
+                    placeholder={t('counselorChat.sessionTopicPlaceholder', 'e.g. Wellness check-in & stress coping')}
+                  />
+
+                  <Text style={styles.formLabel}>{t('counselorChat.dateField', 'Session Date')}</Text>
+                  <TouchableOpacity
+                    style={[styles.formInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+                    onPress={() => setShowDatePicker(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 14, color: meetingDate ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                      {meetingDate || 'Select session date (YYYY-MM-DD)'}
+                    </Text>
+                    <Text style={{ fontSize: 16 }}>📅</Text>
+                  </TouchableOpacity>
+
+                  <CalendarPicker
+                    visible={showDatePicker}
+                    initialDate={meetingDate}
+                    minDate={new Date()}
+                    title={t('counselorChat.selectSessionDate', 'Select Session Date')}
+                    onSelect={(selected) => setMeetingDate(selected)}
+                    onClose={() => setShowDatePicker(false)}
+                  />
+
+                  <Text style={styles.formLabel}>{t('counselorChat.timeField', 'Time')}</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    value={meetingTime}
+                    onChangeText={setMeetingTime}
+                    placeholder="11:00 AM"
+                  />
+
+                  <Text style={styles.formLabel}>{t('counselorChat.meetLinkField', 'Google Meet / Room Link')}</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    value={meetingLink}
+                    onChangeText={setMeetingLink}
+                    placeholder="https://meet.google.com/..."
+                  />
+
+                  <TouchableOpacity
+                    style={[styles.confirmMeetingBtn, isSchedulingMeeting && { opacity: 0.7 }]}
+                    disabled={isSchedulingMeeting}
+                    onPress={handleScheduleMeeting}
+                  >
+                    {isSchedulingMeeting ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.confirmMeetingBtnText}>{t('counselorChat.confirmSchedule', 'Confirm & Post In Chat')}</Text>
+                    )}
+                  </TouchableOpacity>
+                </ScrollView>
+              </View>
+            </View>
+          </Modal>
         </KeyboardAvoidingView>
       </View>
     </View>
@@ -1748,6 +2035,42 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 5,
     elevation: 2
+  },
+  headerMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  mobileHeaderTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mobileMenuBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mobileReportIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitleContainerMobile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
   },
   backButton: {
     paddingVertical: 8,

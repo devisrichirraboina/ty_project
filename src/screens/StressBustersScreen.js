@@ -14,14 +14,42 @@ import {
   ActivityIndicator
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useTranslation } from 'react-i18next';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { loadUnifiedChildStats } from '../services/streakService';
 
 export const StressBustersScreen = ({ navigation }) => {
+  const { t } = useTranslation();
+  const [streakCount, setStreakCount] = useState(0);
+  const [totalMinutes, setTotalMinutes] = useState(0);
+  const [zenLevel, setZenLevel] = useState(null);
+
   useEffect(() => {
     enforceScreenRole(navigation, ['child', 'admin']);
+    (async () => {
+      try {
+        let localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+        if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          localToken = window.localStorage.getItem('@alphacare_auth_token');
+        }
+        let userId = null;
+        if (!localToken) {
+          const { data: { user } } = await supabase.auth.getUser();
+          userId = user?.id || null;
+        }
+        const stats = await loadUnifiedChildStats(userId);
+        setStreakCount(stats.streak);
+        setTotalMinutes(stats.calmMinutes);
+        setZenLevel(stats.zenLevel);
+      } catch (err) {
+        console.warn('[StressBusters] Error loading stats:', err);
+      }
+    })();
   }, []);
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
@@ -29,10 +57,9 @@ export const StressBustersScreen = ({ navigation }) => {
   const columnCount = isDesktop ? 3 : isTablet ? 2 : 1;
   const cardWidth = isDesktop ? (width >= 1100 ? '31.5%' : '48%') : isTablet ? '48%' : '100%';
 
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [activeMainTab, setActiveMainTab] = useState('arcade'); // 'arcade' | 'meditation'
   const [selectedCategory, setSelectedCategory] = useState('All');
-  const [streakCount, setStreakCount] = useState(5);
-  const [totalMinutes, setTotalMinutes] = useState(42);
   const [activeMiniGame, setActiveMiniGame] = useState(null); // 'wheel' | 'sounds'
 
   // Mini-Game 1: Affirmation Spinner State
@@ -69,13 +96,13 @@ export const StressBustersScreen = ({ navigation }) => {
         try {
           const item = activeOscillators.current[soundKey];
           if (item.source) item.source.stop();
-          if (item.sources) item.sources.forEach(s => { try { s.stop(); } catch(e){} });
+          if (item.sources) item.sources.forEach(s => { try { s.stop(); } catch (e) { } });
           if (item.timer) clearInterval(item.timer);
           if (item.gain) {
             item.gain.gain.setValueAtTime(item.gain.gain.value, ctx.currentTime);
             item.gain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 0.2);
           }
-        } catch (e) {}
+        } catch (e) { }
         delete activeOscillators.current[soundKey];
       }
 
@@ -251,9 +278,9 @@ export const StressBustersScreen = ({ navigation }) => {
       Object.values(activeOscillators.current).forEach(item => {
         try {
           if (item.source) item.source.stop();
-          if (item.sources) item.sources.forEach(s => { try { s.stop(); } catch(e){} });
+          if (item.sources) item.sources.forEach(s => { try { s.stop(); } catch (e) { } });
           if (item.timer) clearInterval(item.timer);
-        } catch (e) {}
+        } catch (e) { }
       });
       activeOscillators.current = {};
     };
@@ -372,273 +399,329 @@ export const StressBustersScreen = ({ navigation }) => {
 
   return (
     <View style={styles.appContainer}>
-      {isDesktop && (
-        <ChildSidebar
-          activeTab="Stress Busters"
-          navigation={navigation}
-        />
-      )}
-
+      {/* Toggleable Collapsible ChildSidebar */}
+      <ChildSidebar
+        activeTab="StressBusters"
+        screenKey="stress_busters"
+        initialCollapsed={true}
+        navigation={navigation}
+        isMobileDrawerOpen={isMobileDrawerOpen}
+        onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+      />
       <View style={styles.mainArea}>
         {/* Top Header */}
-        <View style={styles.header}>
-          <TouchableOpacity
-            onPress={() => {
-              if (navigation.canGoBack()) {
-                navigation.goBack();
-              } else {
-                navigation.navigate('ChildDashboard');
-              }
-            }}
-            style={styles.backBtn}
-            activeOpacity={0.75}
-          >
-            <Text style={styles.backBtnText}>← Back to Dashboard</Text>
-          </TouchableOpacity>
-          <View style={styles.headerCenter}>
-            <Text style={styles.headerTitle}>Stress Busters Arcade 🎮</Text>
-            <Text style={styles.headerSub}>12 fun, peaceful games to recharge your energy!</Text>
-          </View>
-          <View style={{ width: 65 }} />
-        </View>
-
-      {/* Top Segmented Mode Selector: 3D Gaming vs Meditation & Videos */}
-      <View style={styles.topModeBar}>
-        <TouchableOpacity
-          style={[styles.modeTabBtn, activeMainTab === 'arcade' && styles.modeTabBtnActive]}
-          onPress={() => setActiveMainTab('arcade')}
-          activeOpacity={0.85}
-        >
-          <Text style={[styles.modeTabIcon, activeMainTab === 'arcade' && styles.modeTabIconActive]}>🎮</Text>
-          <View>
-            <Text style={[styles.modeTabTitle, activeMainTab === 'arcade' && styles.modeTabTitleActive]}>
-              3D Gaming Arcade
-            </Text>
-            <Text style={[styles.modeTabSub, activeMainTab === 'arcade' && styles.modeTabSubActive]}>
-              Interactive 3D stress busters & mini-games
-            </Text>
-          </View>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.modeTabBtn, activeMainTab === 'meditation' && styles.modeTabBtnActive]}
-          onPress={() => setActiveMainTab('meditation')}
-          activeOpacity={0.85}
-        >
-          <Text style={[styles.modeTabIcon, activeMainTab === 'meditation' && styles.modeTabIconActive]}>🧘</Text>
-          <View>
-            <Text style={[styles.modeTabTitle, activeMainTab === 'meditation' && styles.modeTabTitleActive]}>
-              Soulful Meditation & Videos
-            </Text>
-            <Text style={[styles.modeTabSub, activeMainTab === 'meditation' && styles.modeTabSubActive]}>
-              Guided yoga, 432Hz soulful music & videos
-            </Text>
-          </View>
-        </TouchableOpacity>
-      </View>
-
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={true}
-      >
-        {activeMainTab === 'arcade' ? (
-          <>
-            {/* Arcade Stats Level Banner */}
-            <View style={styles.arcadeBanner}>
-              <View style={styles.arcadeBannerCol}>
-                <Text style={styles.arcadeLevelBadge}>⭐ LEVEL 3 ZEN MASTER</Text>
-                <Text style={styles.arcadeBannerTitle}>3D Wellness Arcade Zone</Text>
-                <Text style={styles.arcadeBannerSub}>Real-time 3D sensory play to discharge tension and reset your brain.</Text>
-              </View>
-
-              <View style={styles.arcadeStatsRow}>
-                <View style={styles.statBox}>
-                  <Text style={styles.statValue}>🔥 {streakCount}</Text>
-                  <Text style={styles.statLabel}>Day Streak</Text>
-                </View>
-                <View style={styles.statBox}>
-                  <Text style={styles.statValue}>⏱️ {totalMinutes}m</Text>
-                  <Text style={styles.statLabel}>Calm Time</Text>
-                </View>
-                <View style={styles.statBox}>
-                  <Text style={styles.statValue}>🏆 8 Ready</Text>
-                  <Text style={styles.statLabel}>3D Games</Text>
-                </View>
-              </View>
-            </View>
-
-            {/* Category Filter Pills */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoriesBar}>
-              {CATEGORIES.map(cat => {
-                const isSelected = selectedCategory === cat;
-                return (
-                  <TouchableOpacity
-                    key={cat}
-                    style={[styles.catPill, isSelected && styles.catPillActive]}
-                    onPress={() => setSelectedCategory(cat)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={[styles.catPillText, isSelected && styles.catPillTextActive]}>
-                      {cat} {cat === 'All' ? `(${ALL_GAMES.length})` : ''}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-
-            {/* 3D Games Grid */}
-            <View style={styles.gamesGrid}>
-              {filteredGames.map(game => (
-                <View key={game.id} style={[styles.cardWrapper, { width: cardWidth }]}>
-                  <TouchableOpacity
-                    style={styles.gameCard}
-                    onPress={() => handleLaunchGame(game)}
-                    activeOpacity={0.88}
-                  >
-                    <View style={styles.gameCardTop}>
-                      <View style={styles.gameEmojiBox}>
-                        <Text style={styles.gameEmoji}>{game.emoji}</Text>
-                      </View>
-                      <View style={styles.gameTagBadge}>
-                        <Text style={styles.gameTagText}>{game.tag}</Text>
-                      </View>
-                    </View>
-
-                    <Text style={styles.gameName}>{game.name}</Text>
-                    <Text style={styles.gameDesc}>{game.desc}</Text>
-
-                    <View style={styles.gameCardFooter}>
-                      <Text style={styles.gameDurationText}>⏱️ {game.duration}</Text>
-                      <TouchableOpacity
-                        style={styles.playBtn}
-                        onPress={() => handleLaunchGame(game)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.playBtnText}>Play Game ➔</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          </>
-        ) : (
-          /* ======================================================== */
-          /* DEDICATED SOULFUL MEDITATION, YOGA & VIDEO SANCTUARY     */
-          /* ======================================================== */
-          <View style={styles.meditationSanctuary}>
-            <View style={[styles.arcadeBanner, { borderColor: '#DDD6FE', backgroundColor: '#FAF5FF' }]}>
-              <View style={styles.arcadeBannerCol}>
-                <Text style={[styles.arcadeLevelBadge, { color: '#6D28D9' }]}>🧘 SOULFUL SANCTUARY</Text>
-                <Text style={styles.arcadeBannerTitle}>Meditation, Yoga & Soulful Music</Text>
-                <Text style={styles.arcadeBannerSub}>
-                  Dedicated peaceful space with 432Hz ambient frequencies, guided breathing videos, and kids yoga.
-                </Text>
-              </View>
-              <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, marginTop: 8 }}>
-                <Text style={{ color: '#6D28D9', fontWeight: '800', fontSize: 12 }}>🎧 Direct In-Page Player</Text>
-              </View>
-            </View>
-
-            {/* Quick Interactive Ambient Sound Player Cards */}
-            <Text style={{ fontSize: 16, fontWeight: '900', color: '#1E1B4B', marginVertical: 14 }}>
-              🌿 Live Healing Soundscapes (432Hz Synthesizer)
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 24 }}>
-              {[
-                { key: 'rain', name: 'Summer Rain 🌧️', desc: '174Hz deep soothing tone', color: '#E0F2FE' },
-                { key: 'ocean', name: 'Ocean Tide 🌊', desc: '216Hz rhythmic swell', color: '#E0E7FF' },
-                { key: 'birds', name: 'Forest Birds 🌲', desc: '528Hz peaceful vibration', color: '#DCFCE7' },
-                { key: 'fire', name: 'Campfire Om 🔥', desc: '136.1Hz grounding wave', color: '#FEF3C7' },
-                { key: 'alpha', name: 'Alpha Sleep 🧘', desc: '432Hz deep relaxation', color: '#F3E8FF' },
-              ].map(s => {
-                const on = activeSounds[s.key];
-                return (
-                  <TouchableOpacity
-                    key={s.key}
-                    style={{
-                      flex: 1,
-                      minWidth: 160,
-                      backgroundColor: on ? '#FAF5FF' : '#FFFFFF',
-                      borderWidth: 2,
-                      borderColor: on ? '#7C3AED' : '#E2E8F0',
-                      borderBottomWidth: on ? 5 : 2,
-                      borderBottomColor: on ? '#6D28D9' : '#E2E8F0',
-                      borderRadius: 18,
-                      padding: 14,
-                      justifyContent: 'space-between',
-                    }}
-                    onPress={() => toggleSound(s.key)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={{ fontSize: 14, fontWeight: '900', color: on ? '#7C3AED' : '#1E1B4B' }}>{s.name}</Text>
-                    <Text style={{ fontSize: 11, color: '#64748B', marginVertical: 4 }}>{s.desc}</Text>
-                    <View style={{ alignSelf: 'flex-start', backgroundColor: on ? '#7C3AED' : '#F1F5F9', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 4 }}>
-                      <Text style={{ fontSize: 10, fontWeight: '800', color: on ? '#FFFFFF' : '#475569' }}>
-                        {on ? 'PLAYING ⏸️' : 'TAP TO PLAY ▶'}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {/* Curated Soulful YouTube Video Sanctuary */}
-            <Text style={{ fontSize: 16, fontWeight: '900', color: '#1E1B4B', marginBottom: 12 }}>
-              📺 Curated Meditation, Yoga & Soulful Video Library
-            </Text>
-            <View style={{ gap: 12 }}>
-              {[
-                { title: 'Soulful Krishna Flute Meditation & Deep Peace (432Hz)', icon: '🪈', tag: 'SOULFUL MUSIC', desc: 'Ultra-relaxing divine flute melodies to release anxiety and calm racing thoughts.', url: 'https://www.youtube.com/results?search_query=soulful+krishna+flute+meditation+music+peaceful' },
-                { title: 'Swami Ramdev Kids Yoga & Pranayama for Brain Power', icon: '🧘', tag: 'GUIDED YOGA', desc: 'Fun, gentle morning yoga poses and breathing techniques designed for children.', url: 'https://www.youtube.com/results?search_query=swami+ramdev+pranayama+for+children+stress+relief' },
-                { title: 'Peaceful Nature & Soft Piano Relaxation for Sleep & Study', icon: '🎹', tag: 'CALM PIANO', desc: 'Gentle classical piano music paired with quiet forest sounds.', url: 'https://www.youtube.com/results?search_query=peaceful+piano+nature+meditation+music+relaxing' },
-                { title: 'Anulom Vilom & Bhramari Pranayama Step-by-Step for Kids', icon: '🌸', tag: 'PRANAYAMA', desc: 'Alternate nostril breathing with calming bee hums to soothe frustration.', url: 'https://www.youtube.com/results?search_query=anulom+vilom+bhramari+pranayama+kids' },
-                { title: 'Tibetan Singing Bowls & Alpha Brainwave Healing', icon: '🔔', tag: 'ALPHA SOUNDS', desc: 'Acoustic metal bowl resonance scientifically formulated for brain rejuvenation.', url: 'https://www.youtube.com/results?search_query=tibetan+singing+bowls+meditation+stress+relief' },
-                { title: 'Guided 5-Minute Box Breathing Adventure for Children', icon: '🫁', tag: 'ANIMATED BREATH', desc: 'Cartoon animations that guide children through steady in-and-out breaths.', url: 'https://www.youtube.com/results?search_query=guided+breathing+exercise+for+children+mindfulness' },
-              ].map((yt, idx) => (
-                <View
-                  key={idx}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    backgroundColor: '#FFFFFF',
-                    borderWidth: 2,
-                    borderColor: '#EDE9FE',
-                    borderBottomWidth: 4,
-                    borderBottomColor: '#DDD6FE',
-                    borderRadius: 18,
-                    padding: 16,
+        <View style={[styles.header, !isDesktop && styles.headerMobile]}>
+          {isDesktop ? (
+            <>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (navigation.canGoBack()) {
+                      navigation.goBack();
+                    } else {
+                      navigation.navigate('ChildDashboard');
+                    }
                   }}
+                  style={styles.backBtn}
+                  activeOpacity={0.75}
                 >
-                  <View style={{ width: 48, height: 48, borderRadius: 14, backgroundColor: '#FAF5FF', justifyContent: 'center', alignItems: 'center', marginRight: 14 }}>
-                    <Text style={{ fontSize: 24 }}>{yt.icon}</Text>
-                  </View>
-                  <View style={{ flex: 1, marginRight: 12 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-                      <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E1B4B' }}>{yt.title}</Text>
-                      <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                        <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#7C3AED' }}>{yt.tag}</Text>
-                      </View>
-                    </View>
-                    <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 17 }}>{yt.desc}</Text>
-                  </View>
+                  <Text style={styles.backBtnText}>← {t('common.backToDashboard', 'Back to Dashboard')}</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.headerCenter}>
+                <Text style={styles.headerTitle}>{t('games.arcadeTitle', 'Stress Busters Arcade 🎮')}</Text>
+                <Text style={styles.headerSub}>{t('games.arcadeSub', 'Fun, peaceful games to recharge your energy!')}</Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <LanguageDropdown variant="compact" />
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.mobileHeaderTopRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <TouchableOpacity
-                    style={[styles.playBtn, { paddingHorizontal: 14, paddingVertical: 10 }]}
+                    style={{ padding: 6, borderRadius: 8, backgroundColor: '#F1F5F9' }}
+                    onPress={() => setIsMobileDrawerOpen(true)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={{ fontSize: 18, color: '#475569' }}>☰</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     onPress={() => {
-                      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                        window.open(yt.url, '_blank', 'noopener,noreferrer');
+                      if (navigation.canGoBack()) {
+                        navigation.goBack();
+                      } else {
+                        navigation.navigate('ChildDashboard');
                       }
                     }}
-                    activeOpacity={0.8}
+                    style={[styles.backBtn, { paddingHorizontal: 10, paddingVertical: 6 }]}
+                    activeOpacity={0.75}
                   >
-                    <Text style={styles.playBtnText}>Watch HD ▶</Text>
+                    <Text style={[styles.backBtnText, { fontSize: 13 }]}>← {t('questionnaire.back', 'Back')}</Text>
                   </TouchableOpacity>
                 </View>
-              ))}
+                <LanguageDropdown variant="compact" />
+              </View>
+              <View style={styles.headerCenterMobile}>
+                <Text style={[styles.headerTitle, { fontSize: 17 }]}>{t('games.arcadeTitle', 'Stress Busters Arcade 🎮')}</Text>
+                <Text style={styles.headerSub}>{t('games.arcadeSub', 'Fun, peaceful games to recharge your energy!')}</Text>
+              </View>
+            </>
+          )}
+        </View>
+
+        {/* Top Segmented Mode Selector: 3D Gaming vs Meditation & Videos */}
+        <View style={[styles.topModeBar, !isDesktop && styles.topModeBarMobile]}>
+          <TouchableOpacity
+            style={[styles.modeTabBtn, !isDesktop && styles.modeTabBtnMobile, activeMainTab === 'arcade' && styles.modeTabBtnActive]}
+            onPress={() => setActiveMainTab('arcade')}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.modeTabIcon, !isDesktop && { fontSize: 22 }, activeMainTab === 'arcade' && styles.modeTabIconActive]}>🎮</Text>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.modeTabTitle, !isDesktop && { fontSize: 14 }, activeMainTab === 'arcade' && styles.modeTabTitleActive]}>
+                {t('games.tabArcade', '3D Gaming Arcade')}
+              </Text>
+              <Text style={[styles.modeTabSub, activeMainTab === 'arcade' && styles.modeTabSubActive]}>
+                {t('games.tabArcadeSub', 'Interactive 3D stress busters & mini-games')}
+              </Text>
             </View>
-          </View>
-        )}
-      </ScrollView>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.modeTabBtn, !isDesktop && styles.modeTabBtnMobile, activeMainTab === 'meditation' && styles.modeTabBtnActive]}
+            onPress={() => setActiveMainTab('meditation')}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.modeTabIcon, !isDesktop && { fontSize: 22 }, activeMainTab === 'meditation' && styles.modeTabIconActive]}>🧘</Text>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.modeTabTitle, !isDesktop && { fontSize: 14 }, activeMainTab === 'meditation' && styles.modeTabTitleActive]}>
+                {t('games.tabMeditation', 'Soulful Meditation & Videos')}
+              </Text>
+              <Text style={[styles.modeTabSub, activeMainTab === 'meditation' && styles.modeTabSubActive]}>
+                {t('games.tabMeditationSub', 'Guided yoga, 432Hz soulful music & videos')}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[styles.scrollContent, !isDesktop && { padding: 14, paddingBottom: 40 }]}
+          showsVerticalScrollIndicator={true}
+        >
+          {activeMainTab === 'arcade' ? (
+            <>
+              {/* Arcade Stats Level Banner */}
+              <View style={[styles.arcadeBanner, !isDesktop && { padding: 16, borderRadius: 18 }]}>
+                <View style={styles.arcadeBannerCol}>
+                  {zenLevel ? (
+                    <Text style={styles.arcadeLevelBadge}>{zenLevel.badge}</Text>
+                  ) : null}
+                  <Text style={[styles.arcadeBannerTitle, !isDesktop && { fontSize: 20 }]}>{t('games.arcadeZoneTitle', '3D Wellness Arcade Zone')}</Text>
+                  <Text style={styles.arcadeBannerSub}>{t('games.arcadeZoneSub', 'Real-time 3D sensory play to discharge tension and reset your brain.')}</Text>
+                </View>
+
+                <View style={[styles.arcadeStatsRow, !isDesktop && { width: '100%' }]}>
+                  <View style={[styles.statBox, !isDesktop && { flex: 1, paddingHorizontal: 8 }]}>
+                    <Text style={styles.statValue}>🔥 {streakCount}</Text>
+                    <Text style={styles.statLabel}>{t('games.dayStreak', 'Day Streak')}</Text>
+                  </View>
+                  <View style={[styles.statBox, !isDesktop && { flex: 1, paddingHorizontal: 8 }]}>
+                    <Text style={styles.statValue}>⏱️ {totalMinutes}m</Text>
+                    <Text style={styles.statLabel}>{t('games.calmTime', 'Calm Time')}</Text>
+                  </View>
+                  <View style={[styles.statBox, !isDesktop && { flex: 1, paddingHorizontal: 8 }]}>
+                    <Text style={styles.statValue}>🏆 {ALL_GAMES.length} Ready</Text>
+                    <Text style={styles.statLabel}>{t('games.gamesReady', 'Games Ready')}</Text>
+                  </View>
+                </View>
+              </View>
+
+              {/* Category Filter Pills */}
+              <View style={styles.categoriesWrapBar}>
+                {CATEGORIES.map(cat => {
+                  const isSelected = selectedCategory === cat;
+                  const catKeyMap = {
+                    'All': 'cat_all',
+                    'Action & Play': 'cat_action',
+                    'Breath & Body': 'cat_breath',
+                    'Focus & Mind': 'cat_focus',
+                    'Mindset & Joy': 'cat_mindset',
+                    'Creative Calm': 'cat_creative'
+                  };
+                  const localizedCat = t(`games.${catKeyMap[cat] || 'cat_all'}`, cat);
+                  return (
+                    <TouchableOpacity
+                      key={cat}
+                      style={[styles.catPill, isSelected && styles.catPillActive]}
+                      onPress={() => setSelectedCategory(cat)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.catPillText, isSelected && styles.catPillTextActive]}>
+                        {localizedCat} {cat === 'All' ? `(${ALL_GAMES.length})` : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* 3D Games Grid */}
+              <View style={styles.gamesGrid}>
+                {filteredGames.map(game => (
+                  <View key={game.id} style={[styles.cardWrapper, { width: cardWidth }]}>
+                    <TouchableOpacity
+                      style={styles.gameCard}
+                      onPress={() => handleLaunchGame(game)}
+                      activeOpacity={0.88}
+                    >
+                      <View style={styles.gameCardTop}>
+                        <View style={styles.gameEmojiBox}>
+                          <Text style={styles.gameEmoji}>{game.emoji}</Text>
+                        </View>
+                        <View style={styles.gameTagBadge}>
+                          <Text style={styles.gameTagText}>{game.tag}</Text>
+                        </View>
+                      </View>
+
+                      <Text style={styles.gameName}>{game.name}</Text>
+                      <Text style={styles.gameDesc}>{game.desc}</Text>
+
+                      <View style={styles.gameCardFooter}>
+                        <Text style={styles.gameDurationText}>⏱️ {game.duration}</Text>
+                        <TouchableOpacity
+                          style={styles.playBtn}
+                          onPress={() => handleLaunchGame(game)}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.playBtnText}>{t('games.playGame', 'Play Game ➔')}</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            </>
+          ) : (
+            /* ======================================================== */
+            /* DEDICATED SOULFUL MEDITATION, YOGA & VIDEO SANCTUARY     */
+            /* ======================================================== */
+            <View style={styles.meditationSanctuary}>
+              <View style={[styles.arcadeBanner, !isDesktop && { flexDirection: 'column', alignItems: 'flex-start', padding: 16, borderRadius: 18 }, { borderColor: '#DDD6FE', backgroundColor: '#FAF5FF' }]}>
+                <View style={[styles.arcadeBannerCol, { width: '100%', flexShrink: 1 }]}>
+                  <Text style={[styles.arcadeLevelBadge, { color: '#6D28D9' }]}>🧘 SOULFUL SANCTUARY</Text>
+                  <Text style={[styles.arcadeBannerTitle, !isDesktop && { fontSize: 19 }]}>Meditation, Yoga & Soulful Music</Text>
+                  <Text style={styles.arcadeBannerSub}>
+                    Dedicated peaceful space with 432Hz ambient frequencies, guided breathing videos, and kids yoga.
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, marginTop: 10 }}>
+                  <Text style={{ color: '#6D28D9', fontWeight: '800', fontSize: 12 }}>🎧 Direct In-Page Player</Text>
+                </View>
+              </View>
+
+              {/* Quick Interactive Ambient Sound Player Cards */}
+              <Text style={{ fontSize: 16, fontWeight: '900', color: '#1E1B4B', marginVertical: 14 }}>
+                🌿 Live Healing Soundscapes (432Hz Synthesizer)
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 24 }}>
+                {[
+                  { key: 'rain', name: 'Summer Rain 🌧️', desc: '174Hz deep soothing tone', color: '#E0F2FE' },
+                  { key: 'ocean', name: 'Ocean Tide 🌊', desc: '216Hz rhythmic swell', color: '#E0E7FF' },
+                  { key: 'birds', name: 'Forest Birds 🌲', desc: '528Hz peaceful vibration', color: '#DCFCE7' },
+                  { key: 'fire', name: 'Campfire Om 🔥', desc: '136.1Hz grounding wave', color: '#FEF3C7' },
+                  { key: 'alpha', name: 'Alpha Sleep 🧘', desc: '432Hz deep relaxation', color: '#F3E8FF' },
+                ].map(s => {
+                  const on = activeSounds[s.key];
+                  return (
+                    <TouchableOpacity
+                      key={s.key}
+                      style={{
+                        flex: 1,
+                        minWidth: 160,
+                        backgroundColor: on ? '#FAF5FF' : '#FFFFFF',
+                        borderWidth: 2,
+                        borderColor: on ? '#7C3AED' : '#E2E8F0',
+                        borderBottomWidth: on ? 5 : 2,
+                        borderBottomColor: on ? '#6D28D9' : '#E2E8F0',
+                        borderRadius: 18,
+                        padding: 14,
+                        justifyContent: 'space-between',
+                      }}
+                      onPress={() => toggleSound(s.key)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: on ? '#7C3AED' : '#1E1B4B' }}>{s.name}</Text>
+                      <Text style={{ fontSize: 11, color: '#64748B', marginVertical: 4 }}>{s.desc}</Text>
+                      <View style={{ alignSelf: 'flex-start', backgroundColor: on ? '#7C3AED' : '#F1F5F9', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 4 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: on ? '#FFFFFF' : '#475569' }}>
+                          {on ? 'PLAYING ⏸️' : 'TAP TO PLAY ▶'}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* Curated Soulful YouTube Video Sanctuary */}
+              <Text style={{ fontSize: 16, fontWeight: '900', color: '#1E1B4B', marginBottom: 12 }}>
+                📺 Curated Meditation, Yoga & Soulful Video Library
+              </Text>
+              <View style={{ gap: 12 }}>
+                {[
+                  { title: 'Soulful Krishna Flute Meditation & Deep Peace (432Hz)', icon: '🪈', tag: 'SOULFUL MUSIC', desc: 'Ultra-relaxing divine flute melodies to release anxiety and calm racing thoughts.', url: 'https://www.youtube.com/results?search_query=soulful+krishna+flute+meditation+music+peaceful' },
+                  { title: 'Swami Ramdev Kids Yoga & Pranayama for Brain Power', icon: '🧘', tag: 'GUIDED YOGA', desc: 'Fun, gentle morning yoga poses and breathing techniques designed for children.', url: 'https://www.youtube.com/results?search_query=swami+ramdev+pranayama+for+children+stress+relief' },
+                  { title: 'Peaceful Nature & Soft Piano Relaxation for Sleep & Study', icon: '🎹', tag: 'CALM PIANO', desc: 'Gentle classical piano music paired with quiet forest sounds.', url: 'https://www.youtube.com/results?search_query=peaceful+piano+nature+meditation+music+relaxing' },
+                  { title: 'Anulom Vilom & Bhramari Pranayama Step-by-Step for Kids', icon: '🌸', tag: 'PRANAYAMA', desc: 'Alternate nostril breathing with calming bee hums to soothe frustration.', url: 'https://www.youtube.com/results?search_query=anulom+vilom+bhramari+pranayama+kids' },
+                  { title: 'Tibetan Singing Bowls & Alpha Brainwave Healing', icon: '🔔', tag: 'ALPHA SOUNDS', desc: 'Acoustic metal bowl resonance scientifically formulated for brain rejuvenation.', url: 'https://www.youtube.com/results?search_query=tibetan+singing+bowls+meditation+stress+relief' },
+                  { title: 'Guided 5-Minute Box Breathing Adventure for Children', icon: '🫁', tag: 'ANIMATED BREATH', desc: 'Cartoon animations that guide children through steady in-and-out breaths.', url: 'https://www.youtube.com/results?search_query=guided+breathing+exercise+for+children+mindfulness' },
+                ].map((yt, idx) => (
+                  <View
+                    key={idx}
+                    style={{
+                      flexDirection: isDesktop ? 'row' : 'column',
+                      alignItems: isDesktop ? 'center' : 'stretch',
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 2,
+                      borderColor: '#EDE9FE',
+                      borderBottomWidth: 4,
+                      borderBottomColor: '#DDD6FE',
+                      borderRadius: 18,
+                      padding: isDesktop ? 16 : 14,
+                      gap: isDesktop ? 0 : 12,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'flex-start', flex: isDesktop ? 1 : undefined, minWidth: 0 }}>
+                      <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: '#FAF5FF', justifyContent: 'center', alignItems: 'center', marginRight: 12, flexShrink: 0 }}>
+                        <Text style={{ fontSize: 22 }}>{yt.icon}</Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0, marginRight: isDesktop ? 12 : 0 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                          <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E1B4B', flexShrink: 1 }}>{yt.title}</Text>
+                          <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#7C3AED' }}>{yt.tag}</Text>
+                          </View>
+                        </View>
+                        <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 17 }}>{yt.desc}</Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.playBtn, { paddingHorizontal: 14, paddingVertical: 10, alignItems: 'center' }, !isDesktop && { width: '100%' }]}
+                      onPress={() => {
+                        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                          window.open(yt.url, '_blank', 'noopener,noreferrer');
+                        }
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.playBtnText}>Watch HD ▶</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            </View>
+          )}
+        </ScrollView>
       </View>
 
       {/* ======================================================= */}
@@ -701,12 +784,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: Platform.OS === 'ios' ? 50 : 35,
-    paddingBottom: 16,
+    paddingTop: Platform.OS === 'ios' ? 50 : Platform.OS === 'web' ? 14 : 35,
+    paddingBottom: 14,
     paddingHorizontal: 22,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#F3E8FF',
+  },
+  headerMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  mobileHeaderTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  headerCenterMobile: {
+    width: '100%',
   },
   backBtn: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: '#F3E8FF', borderRadius: 12 },
   backBtnText: { color: '#7C3AED', fontSize: 14, fontWeight: '800' },
@@ -727,6 +826,16 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     width: '92%',
   },
+  topModeBarMobile: {
+    flexDirection: 'column',
+    width: 'auto',
+    alignSelf: 'stretch',
+    marginHorizontal: 14,
+    marginTop: 12,
+    padding: 8,
+    gap: 8,
+    borderRadius: 16,
+  },
   modeTabBtn: {
     flex: 1,
     flexDirection: 'row',
@@ -738,6 +847,16 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#E2E8F0',
     gap: 12,
+  },
+  modeTabBtnMobile: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: 'auto',
+    width: '100%',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    gap: 10,
   },
   modeTabBtnActive: {
     backgroundColor: '#FAF5FF',
@@ -809,13 +928,18 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 16, fontWeight: '900', color: '#4C1D95' },
   statLabel: { fontSize: 10, fontWeight: '700', color: '#6D28D9', marginTop: 2 },
 
+  categoriesWrapBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 18,
+  },
   categoriesBar: { marginBottom: 20 },
   catPill: {
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
     borderRadius: 14,
-    marginRight: 8,
     borderWidth: 1.5,
     borderColor: '#E2E8F0',
   },

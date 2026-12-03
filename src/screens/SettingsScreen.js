@@ -11,11 +11,49 @@ import {
   Alert,
   Image,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { LinearGradient } from 'expo-linear-gradient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { supabase } from '../services/supabaseClient';
+import { getApiHost } from '../services/apiConfig';
+import { clearUserAuthSession } from '../services/authGuard';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 import * as ImagePicker from 'expo-image-picker';
 
 export const SettingsScreen = ({ navigation, route }) => {
+  const { t } = useTranslation();
+
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Delete My Account & Data',
+      'Are you sure you want to permanently delete your AlphaCare account and all wellness records? This action cannot be reversed.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Permanently Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const { data: { session } } = await supabase.auth.getSession();
+              const token = session?.access_token;
+              const apiHost = getApiHost();
+              await fetch(`${apiHost}/api/user/delete-account`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': `Bearer ${token || ''}`
+                }
+              });
+            } catch (e) {
+              console.warn('Backend delete notice:', e.message);
+            }
+            await clearUserAuthSession(navigation);
+          }
+        }
+      ]
+    );
+  };
+
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
 
@@ -52,12 +90,12 @@ export const SettingsScreen = ({ navigation, route }) => {
   const avatarChoices = ['👦', '👧', '🧒', '🧸', '🐱', '🦊', '🦄', '🌟'];
 
   const sidebarItems = [
-    { icon: '🏠', label: 'Home', route: 'ChildDashboard' },
-    { icon: '🎮', label: 'Stress Busters', route: 'StressBusters' },
-    { icon: '🤖', label: 'AI Assistant', route: 'Chatbot' },
-    { icon: '📋', label: 'Wellness Check-in', route: 'Questionnaire' },
-    { icon: '🚪', label: 'Log Out', route: 'Login' },
-    { icon: '⚙️', label: 'Settings', route: 'Settings' },
+    { icon: '🏠', label: t('common.home', 'Home'), route: 'ChildDashboard' },
+    { icon: '🎮', label: t('common.stressBusters', 'Stress Busters'), route: 'StressBusters' },
+    { icon: '🤖', label: t('common.aiAssistant', 'AI Assistant'), route: 'Chatbot' },
+    { icon: '📋', label: t('common.checkin', 'Wellness Check-in'), route: 'Questionnaire' },
+    { icon: '🚪', label: t('common.logout', 'Log Out'), route: 'Login' },
+    { icon: '⚙️', label: t('profile.title', 'Settings'), route: 'Settings' },
   ];
 
   // Load existing profile from AsyncStorage if saved
@@ -300,14 +338,17 @@ export const SettingsScreen = ({ navigation, route }) => {
                 })
               }
             >
-              <Text style={styles.backButtonText}>← Dashboard</Text>
+              <Text style={styles.backButtonText}>← {t('common.backToDashboard', 'Dashboard')}</Text>
             </TouchableOpacity>
-            <Text style={styles.screenHeading}>Profile & Settings ⚙️</Text>
+            <Text style={styles.screenHeading}>{t('profile.title', 'Profile & Settings ⚙️')}</Text>
           </View>
 
-          <TouchableOpacity style={styles.saveTopBtn} onPress={handleSaveProfile}>
-            <Text style={styles.saveTopBtnText}>Save Changes ✨</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <LanguageDropdown variant="compact" />
+            <TouchableOpacity style={styles.saveTopBtn} onPress={handleSaveProfile}>
+              <Text style={styles.saveTopBtnText}>{t('profile.saveChanges', 'Save Changes ✨')}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Content Scroll View */}
@@ -658,66 +699,87 @@ export const SettingsScreen = ({ navigation, route }) => {
 
           {/* SECTION 3: GUARDIANS & PREFERENCES */}
           {activeSection === 'preferences' && (
-            <View style={styles.formCard}>
-              <Text style={styles.cardHeaderTitle}>Emergency & Guardian Contact 👨‍👩‍👧</Text>
-              <Text style={styles.cardHeaderSubtitle}>
-                Trusted adult details in case you ever need immediate support.
-              </Text>
-
-              <View style={styles.inputGrid}>
-                {/* Guardian Name */}
-                <View style={styles.inputFieldWrap}>
-                  <Text style={styles.inputLabel}>Parent / Guardian Name</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={profile.guardianName}
-                    onChangeText={(v) => handleUpdateField('guardianName', v)}
-                    placeholder="e.g. Priya Patel"
-                    placeholderTextColor="#B9A7F5"
-                  />
-                </View>
-
-                {/* Guardian Phone */}
-                <View style={styles.inputFieldWrap}>
-                  <Text style={styles.inputLabel}>Emergency Contact Number</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={profile.guardianPhone}
-                    onChangeText={(v) => handleUpdateField('guardianPhone', v)}
-                    placeholder="e.g. +91 98765 43210"
-                    placeholderTextColor="#B9A7F5"
-                    keyboardType="phone-pad"
-                  />
-                </View>
-              </View>
-
-              <View style={styles.divider} />
-
-              <Text style={styles.cardHeaderTitle}>App Preferences 🔔</Text>
-              <Text style={styles.cardHeaderSubtitle}>
-                Customize notifications and daily positive reminders.
-              </Text>
-
-              <View style={styles.prefRow}>
-                <View style={styles.prefTextWrap}>
-                  <Text style={styles.prefTitle}>Daily Positive Affirmation Alerts</Text>
-                  <Text style={styles.prefDesc}>
-                    Receive a gentle morning quote to brighten your day.
-                  </Text>
+            <>
+              <View style={[styles.formCard, { marginTop: 16, borderColor: '#FECDD3', borderWidth: 1 }]}>
+                <Text style={[styles.cardHeaderTitle, { color: '#E11D48' }]}>Compliance & Privacy 🛡️</Text>
+                <Text style={styles.cardHeaderSubtitle}>Review policies or permanently delete your stored data.</Text>
+                <View style={{ flexDirection: 'row', gap: 16, marginVertical: 12 }}>
+                  <TouchableOpacity onPress={() => Alert.alert('Privacy Policy', 'AlphaCare Privacy Policy placeholder: https://alphacare.app/privacy')}>
+                    <Text style={{ color: '#7C3AED', fontWeight: '700', textDecorationLine: 'underline' }}>Privacy Policy</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => Alert.alert('Terms of Service', 'AlphaCare Terms of Service placeholder: https://alphacare.app/terms')}>
+                    <Text style={{ color: '#7C3AED', fontWeight: '700', textDecorationLine: 'underline' }}>Terms of Service</Text>
+                  </TouchableOpacity>
                 </View>
                 <TouchableOpacity
-                  style={[styles.toggleBtn, profile.notifications && styles.toggleBtnActive]}
-                  onPress={() => handleUpdateField('notifications', !profile.notifications)}
+                  style={{ backgroundColor: '#FFF1F2', borderColor: '#E11D48', borderWidth: 1, padding: 14, borderRadius: 12, alignItems: 'center', marginTop: 8 }}
+                  onPress={handleDeleteAccount}
                 >
-                  <View
-                    style={[
-                      styles.toggleCircle,
-                      profile.notifications && styles.toggleCircleActive,
-                    ]}
-                  />
+                  <Text style={{ color: '#E11D48', fontWeight: '800' }}>Delete my account and data</Text>
                 </TouchableOpacity>
               </View>
-            </View>
+
+              <View style={styles.formCard}>
+                <Text style={styles.cardHeaderTitle}>Emergency & Guardian Contact 👨‍👩‍👧</Text>
+                <Text style={styles.cardHeaderSubtitle}>
+                  Trusted adult details in case you ever need immediate support.
+                </Text>
+
+                <View style={styles.inputGrid}>
+                  {/* Guardian Name */}
+                  <View style={styles.inputFieldWrap}>
+                    <Text style={styles.inputLabel}>Parent / Guardian Name</Text>
+                    <TextInput
+                      style={styles.textInput}
+                      value={profile.guardianName}
+                      onChangeText={(v) => handleUpdateField('guardianName', v)}
+                      placeholder="e.g. Priya Patel"
+                      placeholderTextColor="#B9A7F5"
+                    />
+                  </View>
+
+                  {/* Guardian Phone */}
+                  <View style={styles.inputFieldWrap}>
+                    <Text style={styles.inputLabel}>Emergency Contact Number</Text>
+                    <TextInput
+                      style={styles.textInput}
+                      value={profile.guardianPhone}
+                      onChangeText={(v) => handleUpdateField('guardianPhone', v)}
+                      placeholder="e.g. +91 98765 43210"
+                      placeholderTextColor="#B9A7F5"
+                      keyboardType="phone-pad"
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.divider} />
+
+                <Text style={styles.cardHeaderTitle}>App Preferences 🔔</Text>
+                <Text style={styles.cardHeaderSubtitle}>
+                  Customize notifications and daily positive reminders.
+                </Text>
+
+                <View style={styles.prefRow}>
+                  <View style={styles.prefTextWrap}>
+                    <Text style={styles.prefTitle}>Daily Positive Affirmation Alerts</Text>
+                    <Text style={styles.prefDesc}>
+                      Receive a gentle morning quote to brighten your day.
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.toggleBtn, profile.notifications && styles.toggleBtnActive]}
+                    onPress={() => handleUpdateField('notifications', !profile.notifications)}
+                  >
+                    <View
+                      style={[
+                        styles.toggleCircle,
+                        profile.notifications && styles.toggleCircleActive,
+                      ]}
+                    />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </>
           )}
 
           {/* Bottom Save Action */}

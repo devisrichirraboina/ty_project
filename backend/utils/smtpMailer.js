@@ -6,11 +6,14 @@ const tls = require('tls');
 
 function sendEmailViaSmtp({ to, subject, html, text }) {
   return new Promise((resolve, reject) => {
-    const user = (process.env.SMTP_EMAIL || 'shivanipandey152007@gmail.com').trim();
-    const pass = (process.env.SMTP_PASSWORD || 'yrcr bzri xdfx lrwz').replace(/\s+/g, '');
+    const user = (process.env.SMTP_EMAIL || '').trim();
+    const pass = (process.env.SMTP_PASSWORD || '').replace(/\s+/g, '');
 
     if (!to) {
       return reject(new Error('Recipient email is required'));
+    }
+    if (!user || !pass) {
+      return reject(new Error('SMTP_EMAIL and SMTP_PASSWORD environment variables are required'));
     }
 
     const host = 'smtp.gmail.com';

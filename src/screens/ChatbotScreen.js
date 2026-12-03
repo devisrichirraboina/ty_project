@@ -10,16 +10,18 @@ import {
   Platform,
   ImageBackground,
   Image,
-  Alert,
-  Modal,
   useWindowDimensions,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { AppIcon } from '../components/icons/AppIcon';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { VoiceInput } from '../components/VoiceInput';
+import { preloadSpeechVoices, pickPreferredFemaleVoice } from '../utils/voiceSelector';
 
 // Master knowledge base using the exact 57 questionnaire questions
 const QUESTIONNAIRE_QUESTIONS = [
@@ -31,7 +33,7 @@ const QUESTIONNAIRE_QUESTIONS = [
   { id: 5, category: 'Academic Stress', text: 'Do homework or assignments sometimes make you feel overwhelmed?' },
   { id: 6, category: 'Academic Stress', text: 'Do you feel nervous before a test or presentation?' },
   { id: 7, category: 'Academic Stress', text: 'Have you ever avoided studying because it made you feel stressed?' },
-  
+
   // Emotional Well-being
   { id: 8, category: 'Emotional Well-being', text: 'Do you sometimes feel sad without knowing why?' },
   { id: 9, category: 'Emotional Well-being', text: 'Have you been feeling nervous or anxious lately?' },
@@ -102,19 +104,20 @@ const QUESTIONNAIRE_QUESTIONS = [
 ];
 
 export const ChatbotScreen = ({ navigation, route }) => {
+  const { t, i18n } = useTranslation();
+  const currentLangCode = i18n.language || 'en';
   const { width } = useWindowDimensions();
-  const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
-  // Strict helper: a child's name must NEVER be a counselor, parent, or placeholder
+  const isDesktop = width >= 900;
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+
+  // Strict helper: a child's name must NEVER be a counselor, parent, or generic placeholder
   const isInvalidChildName = (name) => {
     if (!name || typeof name !== 'string') return true;
     const n = name.trim().toLowerCase();
     return (
-      n === 'friend' ||
       n === 'student' ||
       n === 'child' ||
       n === 'there' ||
-      n.includes('veda') ||
-      n.includes('siddi') ||
       n.includes('counselor') ||
       n.includes('parent') ||
       n.includes('dr.')
@@ -122,45 +125,239 @@ export const ChatbotScreen = ({ navigation, route }) => {
   };
 
   const initialParamName = route.params?.childName;
-  const initialValidName = !isInvalidChildName(initialParamName) ? initialParamName : 'Devisri';
+  const initialValidName = !isInvalidChildName(initialParamName) ? initialParamName : 'Friend';
   const [childName, setChildName] = useState(initialValidName);
-  const initialMood = route.params?.initialMood || 'Sad';
+  const [recentMood, setRecentMood] = useState(route.params?.initialMood || null);
 
-  // Helper to generate warm opening line based on selected mood
+  // Helper to generate truthful greeting based on real mood within 24h or neutral default
   const getInitialGreeting = (mood, name) => {
-    const validName = !isInvalidChildName(name) ? name : 'Devisri';
-    switch (mood) {
-      case 'Happy':
-        return `Hey ${validName}! 🌟 I noticed you're feeling happy today! That's wonderful! What's something fun that happened?`;
-      case 'Good':
-        return `Hey ${validName}! 🌿 I see you're having a good day today! How are things going?`;
-      case 'Okay':
-        return `Hi ${validName} 💙 I noticed you're feeling okay today. I'm right here if you want to chat or share how your day is going!`;
-      case 'Angry':
-        return `Hey ${validName} 🌿 I noticed you're feeling a bit frustrated or angry today. I'm here to listen without judgment—want to tell me what happened?`;
-      case 'Sad':
-      default:
-        return `Hey ${validName} 💜 I noticed you're feeling a little sad today. Want to tell me what's been going on? I'm always here to listen.`;
+    const validName = !isInvalidChildName(name) ? name : 'Friend';
+    if (mood) {
+      return t('chat.greetingMoodObserved', {
+        name: validName,
+        mood: mood.toLowerCase(),
+        defaultValue: `Hi ${validName}! I saw you marked feeling ${mood.toLowerCase()} today. I'm right here if you want to chat about it.`
+      });
     }
+    return t('chat.greetingNeutralDefault', {
+      name: validName,
+      defaultValue: `Hi ${validName}! How are you feeling today?`
+    });
   };
 
   const [messages, setMessages] = useState([
     {
       id: '1',
       sender: 'ai',
-      text: getInitialGreeting(initialMood, initialValidName),
-      time: 'Just now',
+      text: getInitialGreeting(route.params?.initialMood || null, initialValidName),
+      time: t('time.justNow', 'Just now'),
     },
   ]);
 
+  // Check for real mood entries logged in the last 24h
+  useEffect(() => {
+    (async () => {
+      try {
+        let detectedMood = route.params?.initialMood || null;
+        if (!detectedMood) {
+          const rawMoods = await AsyncStorage.getItem('@alphacare_child_mood_entries');
+          if (rawMoods) {
+            const parsed = JSON.parse(rawMoods);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              const latest = parsed[parsed.length - 1];
+              const entryTime = new Date(latest.created_at || latest.date).getTime();
+              // Only claim emotion if recorded within the last 24 hours
+              if (Date.now() - entryTime <= 24 * 60 * 60 * 1000 && latest.mood) {
+                detectedMood = latest.mood;
+              }
+            }
+          }
+        }
+        setRecentMood(detectedMood);
+        setMessages(prev => {
+          if (prev.length === 1 && prev[0].id === '1') {
+            return [{
+              ...prev[0],
+              text: getInitialGreeting(detectedMood, childName),
+            }];
+          }
+          return prev;
+        });
+      } catch (e) {
+        console.warn('[Chatbot] Mood check note:', e.message);
+      }
+    })();
+  }, []);
+
+  // Reactive language switch: update greeting immediately if language changes
+  useEffect(() => {
+    setMessages(prev => {
+      if (prev.length === 1 && prev[0].id === '1') {
+        return [{
+          ...prev[0],
+          text: getInitialGreeting(recentMood, childName),
+          time: t('time.justNow', 'Just now'),
+        }];
+      }
+      return prev;
+    });
+  }, [currentLangCode, recentMood, childName]);
+
   const [inputText, setInputText] = useState('');
+  const [showHelpline, setShowHelpline] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [askedQuestionIds, setAskedQuestionIds] = useState([]);
-  const [isListening, setIsListening] = useState(false);
-  const [pendingAttachment, setPendingAttachment] = useState(null);
-  const [isAttachmentModalVisible, setIsAttachmentModalVisible] = useState(false);
-  const recognitionRef = useRef(null);
   const scrollViewRef = useRef();
+
+  // Voice Input (Speech Recognition) State
+  const [isListening, setIsListening] = useState(false);
+  const [speechNotice, setSpeechNotice] = useState('');
+  const recognitionRef = useRef(null);
+
+  // Voice Output (Speech Synthesis) State
+  const [playingMsgId, setPlayingMsgId] = useState(null);
+
+  const LANG_SPEECH_MAP = {
+    en: 'en-IN',
+    hi: 'hi-IN',
+    mr: 'mr-IN',
+  };
+
+  const startListening = () => {
+    if (Platform.OS === 'web') {
+      const SpeechRecognition = typeof window !== 'undefined'
+        ? (window.SpeechRecognition || window.webkitSpeechRecognition)
+        : null;
+
+      if (!SpeechRecognition) {
+        setSpeechNotice(t('chat.micUnsupported', 'Voice recognition is supported in Google Chrome and Microsoft Edge on desktop.'));
+        setTimeout(() => setSpeechNotice(''), 6000);
+        return;
+      }
+
+      try {
+        if (recognitionRef.current) {
+          try { recognitionRef.current.abort(); } catch (e) { }
+        }
+
+        const recognition = new SpeechRecognition();
+        recognitionRef.current = recognition;
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.lang = LANG_SPEECH_MAP[currentLangCode] || 'en-IN';
+
+        recognition.onstart = () => {
+          setIsListening(true);
+          setSpeechNotice('');
+        };
+
+        recognition.onresult = (event) => {
+          let transcript = '';
+          for (let i = 0; i < event.results.length; ++i) {
+            transcript += event.results[i][0].transcript;
+          }
+          if (transcript) {
+            setInputText(transcript);
+          }
+        };
+
+        recognition.onerror = (event) => {
+          console.error('[Voice Input] Error:', event.error);
+          setIsListening(false);
+          if (event.error === 'not-allowed' || event.error === 'permission-denied') {
+            setSpeechNotice(t('chat.micDenied', 'Microphone access was denied. Please allow microphone permission in your browser settings.'));
+          } else if (event.error !== 'no-speech') {
+            setSpeechNotice(`Microphone error: ${event.error}`);
+          }
+          setTimeout(() => setSpeechNotice(''), 6000);
+        };
+
+        recognition.onend = () => {
+          setIsListening(false);
+        };
+
+        recognition.start();
+      } catch (err) {
+        console.error('[Voice Input] Start error:', err);
+        setIsListening(false);
+        setSpeechNotice('Could not start microphone. Please try again.');
+        setTimeout(() => setSpeechNotice(''), 5000);
+      }
+    } else {
+      setSpeechNotice('Voice input on mobile requires a development build (expo-speech-recognition).');
+      setTimeout(() => setSpeechNotice(''), 5000);
+    }
+  };
+
+  const stopListening = () => {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) { }
+    }
+    setIsListening(false);
+  };
+
+  const handleSpeak = (msgId, text) => {
+    if (playingMsgId === msgId) {
+      stopSpeaking();
+      return;
+    }
+
+    stopSpeaking();
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.speechSynthesis) {
+      try {
+        preloadSpeechVoices();
+        const utterance = new SpeechSynthesisUtterance(text);
+        let targetLang = LANG_SPEECH_MAP[currentLangCode] || 'en-IN';
+        if (/[\u0900-\u097F]/.test(text) && currentLangCode === 'en') {
+          targetLang = /[\u0933]|आहे|नाही|मला|तुला|माझ|काय|आवड|छान/.test(text) ? 'mr-IN' : 'hi-IN';
+        }
+        const { voice, pitch } = pickPreferredFemaleVoice(targetLang);
+        utterance.lang = voice?.lang || targetLang;
+        utterance.rate = 0.96;
+        utterance.pitch = pitch;
+
+        if (voice) {
+          utterance.voice = voice;
+        } else if (currentLangCode !== 'en') {
+          setSpeechNotice(t('chat.voiceNotInstalled', 'Voice synthesizer for this language is not installed on your system. Using default voice.'));
+          setTimeout(() => setSpeechNotice(''), 5000);
+        }
+
+        utterance.onend = () => setPlayingMsgId(null);
+        utterance.onerror = () => setPlayingMsgId(null);
+
+        setPlayingMsgId(msgId);
+        window.speechSynthesis.speak(utterance);
+      } catch (e) {
+        console.warn('[Voice Output] Speech error:', e);
+        setPlayingMsgId(null);
+      }
+    } else {
+      try {
+        const Speech = require('expo-speech');
+        setPlayingMsgId(msgId);
+        Speech.speak(text, {
+          language: LANG_SPEECH_MAP[currentLangCode] || 'en-IN',
+          onDone: () => setPlayingMsgId(null),
+          onError: () => setPlayingMsgId(null)
+        });
+      } catch (e) {
+        setPlayingMsgId(null);
+      }
+    }
+  };
+
+  const stopSpeaking = () => {
+    setPlayingMsgId(null);
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    try {
+      const Speech = require('expo-speech');
+      Speech.stop();
+    } catch (e) { }
+  };
 
   useEffect(() => {
     const checkAccessAndInit = async () => {
@@ -172,10 +369,20 @@ export const ChatbotScreen = ({ navigation, route }) => {
         resolvedName = null;
       }
 
-      // Check active user email & name stored at login
+      let hasLocalToken = false;
       try {
-        const activeEmail = await AsyncStorage.getItem('@alphacare_active_user_email');
-        const activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
+        let localToken = await AsyncStorage.getItem('@alphacare_auth_token');
+        if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          localToken = window.localStorage.getItem('@alphacare_auth_token');
+        }
+        hasLocalToken = Boolean(localToken);
+
+        let activeEmail = await AsyncStorage.getItem('@alphacare_active_user_email');
+        let activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          if (!activeEmail) activeEmail = window.localStorage.getItem('@alphacare_active_user_email');
+          if (!activeName) activeName = window.localStorage.getItem('@alphacare_active_user_name');
+        }
 
         // If stale counselor session leaked into active storage, purge it
         if (
@@ -194,27 +401,28 @@ export const ChatbotScreen = ({ navigation, route }) => {
           resolvedName = activeName;
         }
 
-        // Check web localStorage
-        if (!resolvedName && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          const webName = window.localStorage.getItem('@alphacare_active_user_name');
-          if (webName && !isInvalidChildName(webName)) {
-            resolvedName = webName;
-          }
-        }
-
-        // Check child profile settings
+        // Check child profile settings only if it matches the active email (avoid stale other-user profile leak)
         if (!resolvedName) {
           const childProfileRaw = await AsyncStorage.getItem('@alphacare_child_profile_settings');
           if (childProfileRaw) {
             const cp = JSON.parse(childProfileRaw);
-            if (cp.name && !isInvalidChildName(cp.name)) {
+            const emailMatches = !activeEmail || !cp.email || cp.email.toLowerCase() === activeEmail.toLowerCase();
+            if (emailMatches && cp.name && !isInvalidChildName(cp.name)) {
               resolvedName = cp.name;
             }
           }
         }
 
-        // Check last registered child profile
-        if (!resolvedName) {
+        // Fallback to active email prefix before touching older cached lists
+        if (!resolvedName && activeEmail && activeEmail.includes('@')) {
+          const prefix = activeEmail.split('@')[0];
+          if (!isInvalidChildName(prefix)) {
+            resolvedName = prefix.charAt(0).toUpperCase() + prefix.slice(1);
+          }
+        }
+
+        // Check saved profile list only when no active local auth session exists
+        if (!resolvedName && !hasLocalToken) {
           const savedProfilesRaw = await AsyncStorage.getItem('@alphacare_saved_profiles_list');
           if (savedProfilesRaw) {
             const list = JSON.parse(savedProfilesRaw);
@@ -225,33 +433,25 @@ export const ChatbotScreen = ({ navigation, route }) => {
           }
         }
 
-        // Check last registered email
-        if (!resolvedName) {
+        // Check last registered email only when no active local auth session exists
+        if (!resolvedName && !hasLocalToken) {
           const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-          if (lastEmail && !lastEmail.toLowerCase().includes('counselor') && !lastEmail.toLowerCase().includes('veda')) {
-            if (lastEmail.includes('chirraboinad') || lastEmail.includes('devisri')) {
-              resolvedName = 'Devisri chirraboina';
-            } else {
-              const prefix = lastEmail.split('@')[0];
-              resolvedName = prefix.charAt(0).toUpperCase() + prefix.slice(1);
-            }
+          if (lastEmail) {
+            const prefix = lastEmail.split('@')[0];
+            resolvedName = prefix.charAt(0).toUpperCase() + prefix.slice(1);
           }
         }
       } catch (e) {
         console.log('Error checking child storage:', e);
       }
 
-      // Supabase user check (only if NOT a counselor account!)
-      if (!resolvedName) {
+      // Supabase user check (skip when authenticated with local JWT session)
+      if (!resolvedName && !hasLocalToken) {
         try {
           const { data: { user } } = await supabase.auth.getUser();
           if (user) {
-            const isCounselor =
-              user.email === 'veda.siddi@alphacare.com' ||
-              user.email?.toLowerCase().includes('counselor') ||
-              user.user_metadata?.role === 'counselor';
-
-            if (!isCounselor) {
+            const role = user.app_metadata?.role || user.user_metadata?.role;
+            if (role === 'child' || role === 'student' || !role) {
               const candidate =
                 user.user_metadata?.name ||
                 user.user_metadata?.full_name ||
@@ -267,16 +467,18 @@ export const ChatbotScreen = ({ navigation, route }) => {
         }
       }
 
-      const finalName = resolvedName && !isInvalidChildName(resolvedName) ? resolvedName : 'Devisri';
+      const finalName = resolvedName && !isInvalidChildName(resolvedName) ? resolvedName : 'Friend';
       setChildName(finalName);
-      setMessages([
-        {
-          id: '1',
-          sender: 'ai',
-          text: getInitialGreeting(initialMood, finalName),
-          time: 'Just now',
+      setMessages(prev => {
+        if (prev.length === 1 && prev[0].id === '1') {
+          return [{
+            ...prev[0],
+            text: getInitialGreeting(route.params?.initialMood || recentMood || null, finalName),
+            time: t('time.justNow', 'Just now'),
+          }];
         }
-      ]);
+        return prev;
+      });
     };
     checkAccessAndInit();
   }, []);
@@ -320,9 +522,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("scared")
     ) {
       const question = getUnaskedQuestion([49, 50, 25]);
-      return `I hear you, ${childName}, and I want you to know that you are safe here 💜 Feeling hurt or scared is never your fault. ${
-        question ? question : "Would you feel comfortable talking to a counselor or a trusted adult about this?"
-      }`;
+      return `I hear you, ${childName}, and I want you to know that you are safe here 💜 Feeling hurt or scared is never your fault. ${question ? question : "Would you feel comfortable talking to a counselor or a trusted adult about this?"
+        }`;
     }
 
     // Bullying / School Environment
@@ -333,9 +534,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("left out")
     ) {
       const question = getUnaskedQuestion([29, 23, 27, 30]);
-      return `I'm so sorry to hear that 💙 Nobody deserves to be treated that way. ${
-        question ? question : "Do you feel accepted and supported by your classmates or teachers?"
-      }`;
+      return `I'm so sorry to hear that 💙 Nobody deserves to be treated that way. ${question ? question : "Do you feel accepted and supported by your classmates or teachers?"
+        }`;
     }
 
     // Academic Stress / Homework / Exams
@@ -348,9 +548,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("grades")
     ) {
       const question = getUnaskedQuestion([1, 2, 3, 5, 6]);
-      return `Yeah, school can feel really overwhelming sometimes 💜 ${
-        question ? question : "Do homework or assignments make you feel pressured lately?"
-      }`;
+      return `Yeah, school can feel really overwhelming sometimes 💜 ${question ? question : "Do homework or assignments make you feel pressured lately?"
+        }`;
     }
 
     // Sleep & Physical Health
@@ -361,9 +560,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("exhausted")
     ) {
       const question = getUnaskedQuestion([15, 16, 17, 18]);
-      return `Getting good rest is so important for how we feel 🌿 ${
-        question ? question : "Do you have trouble falling asleep when you feel stressed?"
-      }`;
+      return `Getting good rest is so important for how we feel 🌿 ${question ? question : "Do you have trouble falling asleep when you feel stressed?"
+        }`;
     }
 
     // Emotional Well-being / Sadness / Anxiety
@@ -374,9 +572,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("anxious")
     ) {
       const question = getUnaskedQuestion([8, 9, 11, 12, 13]);
-      return `Thank you for sharing that with me 💜 It's completely valid to feel that way. ${
-        question ? question : "Do you find yourself thinking too much about small problems?"
-      }`;
+      return `Thank you for sharing that with me 💜 It's completely valid to feel that way. ${question ? question : "Do you find yourself thinking too much about small problems?"
+        }`;
     }
 
     // Coping & Positive Affirmation
@@ -388,124 +585,14 @@ export const ChatbotScreen = ({ navigation, route }) => {
       lower.includes("happy")
     ) {
       const question = getUnaskedQuestion([33, 34, 35, 43, 45]);
-      return `That sounds really helpful! 🌟 Taking time for yourself is a great coping strategy. ${
-        question ? question : "Do you listen to music or try relaxation exercises when you want to unwind?"
-      }`;
+      return `That sounds really helpful! 🌟 Taking time for yourself is a great coping strategy. ${question ? question : "Do you listen to music or try relaxation exercises when you want to unwind?"
+        }`;
     }
 
     // Default Empathetic Fallback with Question
     const fallbackQ = getUnaskedQuestion([14, 21, 36, 42, 51]);
-    return `I'm listening 💜 I'm always here to support you. ${
-      fallbackQ ? fallbackQ : "Is there someone you trust that you like talking to when things feel heavy?"
-    }`;
-  };
-
-    // Voice-to-Text Speech Recognition Handler
-  const handleToggleVoiceInput = () => {
-    if (isListening) {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch (e) {}
-      }
-      setIsListening(false);
-      return;
-    }
-
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SpeechRec) {
-        try {
-          const recognizer = new SpeechRec();
-          recognizer.continuous = false;
-          recognizer.interimResults = true;
-          recognizer.lang = 'en-US';
-
-          recognizer.onstart = () => {
-            setIsListening(true);
-          };
-
-          recognizer.onresult = (event) => {
-            let transcript = '';
-            for (let i = 0; i < event.results.length; i++) {
-              transcript += event.results[i][0].transcript;
-            }
-            if (transcript) {
-              setInputText(transcript);
-            }
-          };
-
-          recognizer.onerror = (e) => {
-            console.log('Voice recognition note:', e.error);
-            setIsListening(false);
-            if (e.error === 'not-allowed') {
-              Alert.alert('Microphone Access', 'Please allow microphone access in your browser to talk with AlphaBuddy.');
-            }
-          };
-
-          recognizer.onend = () => {
-            setIsListening(false);
-          };
-
-          recognizer.start();
-          recognitionRef.current = recognizer;
-        } catch (err) {
-          console.log('Speech recognition exception:', err);
-          setIsListening(false);
-        }
-      } else {
-        Alert.alert('Voice Note', 'Speech-to-text is available on Chrome, Edge, and Safari browsers. Type your message below!');
-      }
-    } else {
-      Alert.alert('Voice Note', 'Voice recognition is ready. Speak clearly into your device microphone.');
-    }
-  };
-
-  // Attachment Picker & Handlers
-  const handleOpenAttachmentPicker = () => {
-    setIsAttachmentModalVisible(true);
-  };
-
-  const handleSelectFeelingTopic = (item) => {
-    setPendingAttachment({
-      type: 'topic',
-      label: item.label,
-      color: item.color,
-      icon: item.icon
-    });
-    setIsAttachmentModalVisible(false);
-    if (!inputText.trim()) {
-      setInputText(`I'd like to talk about ${item.label}`);
-    }
-  };
-
-  const handleTriggerPhotoUpload = () => {
-    setIsAttachmentModalVisible(false);
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      const fileInput = document.createElement('input');
-      fileInput.type = 'file';
-      fileInput.accept = 'image/*';
-      fileInput.onchange = (e) => {
-        const file = e.target.files?.[0];
-        if (file) {
-          const reader = new FileReader();
-          reader.onload = (loadEvent) => {
-            setPendingAttachment({
-              type: 'image',
-              uri: loadEvent.target.result,
-              fileName: file.name
-            });
-            if (!inputText.trim()) {
-              setInputText("I wanted to share this picture with you.");
-            }
-          };
-          reader.readAsDataURL(file);
-        }
-      };
-      fileInput.click();
-    } else {
-      Alert.alert('Upload Photo', 'Select a picture or mandala artwork to share.');
-    }
+    return `I'm listening 💜 I'm always here to support you. ${fallbackQ ? fallbackQ : "Is there someone you trust that you like talking to when things feel heavy?"
+      }`;
   };
 
   const API_BASE_URL = getApiHost();
@@ -514,19 +601,25 @@ export const ChatbotScreen = ({ navigation, route }) => {
     const textToSend = textOverride || inputText;
     if (!textToSend.trim()) return;
 
-    // Append child's message with any active attachment
+    // Append child's message
     const userMsg = {
       id: Date.now().toString(),
       sender: 'user',
       text: textToSend,
-      attachment: pendingAttachment,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
-    setPendingAttachment(null);
 
     const newMessages = [...messages, userMsg];
     setMessages(newMessages);
     if (!textOverride) setInputText('');
+
+
+    // High-risk safety keyword detection (India Mental Health Helplines)
+    const riskKeywords = ['suicide', 'kill myself', 'hurt myself', 'end my life', 'want to die', 'harm myself'];
+    const isHighRisk = riskKeywords.some(kw => textToSend.toLowerCase().includes(kw));
+    if (isHighRisk) {
+      setShowHelpline(true);
+    }
 
     setIsTyping(true);
 
@@ -534,8 +627,14 @@ export const ChatbotScreen = ({ navigation, route }) => {
       let aiReplyText = generateAIResponse(textToSend);
 
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const token = session?.access_token;
+        let token = await AsyncStorage.getItem('@alphacare_auth_token');
+        if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          token = window.localStorage.getItem('@alphacare_auth_token');
+        }
+        if (!token) {
+          const { data: { session } } = await supabase.auth.getSession();
+          token = session?.access_token;
+        }
         const response = await fetch(`${API_BASE_URL}/api/chat`, {
           method: 'POST',
           headers: {
@@ -544,7 +643,8 @@ export const ChatbotScreen = ({ navigation, route }) => {
           },
           body: JSON.stringify({
             message: textToSend,
-            childName: childName || 'Devisri',
+            childName: childName || 'Friend',
+            language: currentLangCode,
             history: newMessages.slice(0, -1).map(m => ({ role: m.sender, text: m.text }))
           })
         });
@@ -579,13 +679,13 @@ export const ChatbotScreen = ({ navigation, route }) => {
 
   return (
     <View style={styles.appContainer}>
-      {isDesktop && (
-        <ChildSidebar
-          activeTab="AI Assistant"
-          navigation={navigation}
-          userName={childName}
-        />
-      )}
+      <ChildSidebar
+        activeTab="AI Assistant"
+        navigation={navigation}
+        userName={childName}
+        isMobileDrawerOpen={isMobileDrawerOpen}
+        onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+      />
 
       <View style={styles.mainArea}>
         <KeyboardAvoidingView
@@ -593,70 +693,146 @@ export const ChatbotScreen = ({ navigation, route }) => {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <View style={[styles.phoneCard, isDesktop && styles.desktopCard]}>
-        {/* Top Header */}
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.circleIconBtn}
-            onPress={() => navigation.goBack()}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.backArrow}>←</Text>
-          </TouchableOpacity>
+            {/* Top Header */}
+            <View style={[styles.header, !isDesktop && styles.headerMobile]}>
+              <View style={styles.headerLeftGroup}>
+                {!isDesktop && (
+                  <TouchableOpacity
+                    style={[styles.circleIconBtn, styles.circleIconBtnMobile]}
+                    onPress={() => setIsMobileDrawerOpen(true)}
+                    activeOpacity={0.7}
+                  >
+                    <AppIcon name="menu" size={18} color="#334155" />
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.circleIconBtn, !isDesktop && styles.circleIconBtnMobile]}
+                  onPress={() => navigation.goBack()}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.backArrow}>←</Text>
+                </TouchableOpacity>
+              </View>
 
-          <View style={styles.headerCenter}>
-            <Text style={styles.headerTitle}>AI Buddy</Text>
-            <View style={styles.onlineRow}>
-              <View style={styles.onlineDot} />
-              <Text style={styles.onlineText}>Online</Text>
+              <View style={styles.headerCenter}>
+                <Text style={styles.headerTitle}>{t('chat.title', 'AI Buddy')}</Text>
+                <View style={styles.onlineRow}>
+                  <View style={styles.onlineDot} />
+                  <Text style={styles.onlineText}>{t('chat.statusOnline', 'Online')}</Text>
+                </View>
+                <Text style={styles.safeSpaceTagline}>{t('chat.safeSpace', 'Your safe space to talk, anytime 💜')}</Text>
+                <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 4 }}>
+                  <Text style={{ fontSize: 11, color: '#6B21A8', fontWeight: '600', textAlign: 'center' }}>
+                    ⚠️ {t('chat.companionNotice', 'Supportive companion only — not a medical or emergency service.')}
+                  </Text>
+                </View>
+              </View>
+
+              <LanguageDropdown variant="compact" />
             </View>
-            <Text style={styles.safeSpaceTagline}>Your safe space to talk, anytime 💜</Text>
-          </View>
 
-          <TouchableOpacity
-            style={styles.circleIconBtn}
-            onPress={() => Alert.alert('AI Buddy Info', 'AI Buddy is your private, judgment-free mental health support assistant.')}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.moreIcon}>•••</Text>
-          </TouchableOpacity>
-        </View>
+            {/* Scrollable Chat Area */}
 
-        {/* Scrollable Chat Area */}
-        <ScrollView
-          ref={scrollViewRef}
-          contentContainerStyle={styles.chatScrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
-          {/* AI Buddy Hero Welcome Card */}
-          <View style={styles.welcomeHeroCard}>
-            <View style={styles.heroAvatarContainer}>
-              <Image
-                source={require('../../assets/ai_buddy_avatar.jpg')}
-                style={styles.heroAvatarImg}
-                resizeMode="contain"
-              />
-            </View>
-            <View style={styles.heroTextContainer}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-    <Text style={styles.heroGreeting}>Hi {childName}!</Text>
-    <AppIcon name="sparkles" size={18} color="#7C3AED" strokeWidth={2.2} />
-  </View>
-              <Text style={styles.heroSubText}>
-                I’m your AI Buddy. You can talk to me about your feelings, school, friends or anything on your mind. I’m here to listen, always.
-              </Text>
-            </View>
-          </View>
+            {showHelpline && (
+              <View style={{ marginHorizontal: 16, marginVertical: 8, padding: 14, backgroundColor: '#FFF1F2', borderRadius: 16, borderWidth: 1, borderColor: '#FDA4AF' }}>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: '#9F1239', marginBottom: 4 }}>
+                  🚨 Immediate Support & Emergency Resources
+                </Text>
+                <Text style={{ fontSize: 12, color: '#881337', marginBottom: 8 }}>
+                  If you or someone you know is in distress, free 24/7 confidential help is available right now:
+                </Text>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#BE123C' }}>• Tele-MANAS (Govt of India): 14416 or 1800-891-4416</Text>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#BE123C' }}>• Kiran Mental Health Helpline: 1800-599-0019</Text>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#BE123C' }}>• Childline India (Under 18): 1098</Text>
+                <TouchableOpacity onPress={() => setShowHelpline(false)} style={{ alignSelf: 'flex-end', marginTop: 8 }}>
+                  <Text style={{ fontSize: 12, color: '#4B5563', fontWeight: '600' }}>{t('common.dismiss', 'Dismiss')}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
-          {/* Messages Sequence */}
-          {messages.map((m) => {
-            const isUser = m.sender === 'user';
-            return (
-              <View
-                key={m.id}
-                style={[styles.msgRow, isUser ? styles.userRow : styles.aiRow]}
-              >
-                {!isUser && (
+            <ScrollView
+              ref={scrollViewRef}
+              contentContainerStyle={styles.chatScrollContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* AI Buddy Hero Welcome Card */}
+              <View style={styles.welcomeHeroCard}>
+                <View style={styles.heroAvatarContainer}>
+                  <Image
+                    source={require('../../assets/ai_buddy_avatar.jpg')}
+                    style={styles.heroAvatarImg}
+                    resizeMode="contain"
+                  />
+                </View>
+                <View style={styles.heroTextContainer}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={styles.heroGreeting}>Hi {childName}!</Text>
+                    <AppIcon name="sparkles" size={18} color="#7C3AED" strokeWidth={2.2} />
+                  </View>
+                  <Text style={styles.heroSubText}>
+                    I’m your AI Buddy. You can talk to me about your feelings, school, friends or anything on your mind. I’m here to listen, always.
+                  </Text>
+                </View>
+              </View>
+
+              {/* Messages Sequence */}
+              {messages.map((m) => {
+                const isUser = m.sender === 'user';
+                return (
+                  <View
+                    key={m.id}
+                    style={[styles.msgRow, isUser ? styles.userRow : styles.aiRow]}
+                  >
+                    {!isUser && (
+                      <View style={styles.miniAvatar}>
+                        <Image
+                          source={require('../../assets/ai_buddy_avatar.jpg')}
+                          style={styles.miniAvatarImg}
+                          resizeMode="contain"
+                        />
+                      </View>
+                    )}
+
+                    <View style={styles.bubbleCol}>
+                      <View
+                        style={[
+                          styles.bubble,
+                          isUser ? styles.userBubble : styles.aiBubble,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.msgText,
+                            isUser ? styles.userMsgText : styles.aiMsgText,
+                          ]}
+                        >
+                          {m.text}
+                        </Text>
+                      </View>
+                      <View style={[styles.timeRow, isUser ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' }]}>
+                        <Text style={styles.timeText}>{m.time === 'Just now' ? t('time.justNow', 'Just now') : m.time}</Text>
+                        {isUser && <Text style={styles.checkmarks}> ✓✓</Text>}
+                        {!isUser && (
+                          <TouchableOpacity
+                            style={styles.speakerBtn}
+                            onPress={() => handleSpeak(m.id, m.text)}
+                            activeOpacity={0.7}
+                            accessibilityLabel={playingMsgId === m.id ? t('chat.stopVoice', 'Stop playback') : t('chat.playVoice', 'Play reply')}
+                          >
+                            <Text style={styles.speakerIcon}>{playingMsgId === m.id ? '⏹' : '🔊'}</Text>
+                            <Text style={styles.speakerLabel}>{playingMsgId === m.id ? t('chat.stopVoice', 'Stop') : t('chat.playVoice', 'Listen')}</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+
+              {/* Typing Indicator Bubble */}
+              {isTyping && (
+                <View style={[styles.msgRow, styles.aiRow]}>
                   <View style={styles.miniAvatar}>
                     <Image
                       source={require('../../assets/ai_buddy_avatar.jpg')}
@@ -664,166 +840,71 @@ export const ChatbotScreen = ({ navigation, route }) => {
                       resizeMode="contain"
                     />
                   </View>
-                )}
-
-                <View style={styles.bubbleCol}>
-                  <View
-                    style={[
-                      styles.bubble,
-                      isUser ? styles.userBubble : styles.aiBubble,
-                    ]}
-                  >
-                    {m.attachment && m.attachment.type === 'image' && (
-                      <View style={{ marginBottom: 8, borderRadius: 12, overflow: 'hidden' }}>
-                        <Image source={{ uri: m.attachment.uri }} style={{ width: 220, height: 140, borderRadius: 10 }} resizeMode="cover" />
-                      </View>
-                    )}
-                    {m.attachment && m.attachment.type === 'topic' && (
-                      <View style={[styles.msgAttachmentTag, { backgroundColor: m.attachment.color + '18', borderColor: m.attachment.color + '40' }]}>
-                        <AppIcon name={m.attachment.icon || 'sparkles'} size={12} color={m.attachment.color} />
-                        <Text style={[styles.msgAttachmentTagText, { color: m.attachment.color }]}>{m.attachment.label}</Text>
-                      </View>
-                    )}
-                    <Text
-                      style={[
-                        styles.msgText,
-                        isUser ? styles.userMsgText : styles.aiMsgText,
-                      ]}
-                    >
-                      {m.text}
-                    </Text>
-                  </View>
-                  <View style={[styles.timeRow, isUser ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' }]}>
-                    <Text style={styles.timeText}>{m.time}</Text>
-                    {isUser && <Text style={styles.checkmarks}> ✓✓</Text>}
+                  <View style={[styles.bubble, styles.aiBubble, styles.typingBubble]}>
+                    <View style={styles.dotPulseRow}>
+                      <View style={styles.typingDot} />
+                      <View style={styles.typingDot} />
+                      <View style={styles.typingDot} />
+                    </View>
                   </View>
                 </View>
-              </View>
-            );
-          })}
-
-          {/* Quick Action Category Cards (like Help me calm down, Study stress tips, I just want to talk) */}
-          <View style={styles.quickCategoryRow}>
-            <TouchableOpacity
-              style={[styles.quickCategoryCard, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
-              onPress={() => handleSend("Help me calm down")}
-              activeOpacity={0.8}
-            >
-              <View style={{ marginBottom: 6 }}><AppIcon name="leaf" size={24} color="#16A34A" strokeWidth={2.2} /></View>
-              <Text style={[styles.quickCategoryTitle, { color: '#16A34A' }]}>Help me</Text>
-              <Text style={[styles.quickCategoryTitle, { color: '#16A34A' }]}>calm down</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.quickCategoryCard, { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' }]}
-              onPress={() => handleSend("Study stress tips")}
-              activeOpacity={0.8}
-            >
-              <View style={{ marginBottom: 6 }}><AppIcon name="journal" size={24} color="#E11D48" strokeWidth={2.2} /></View>
-              <Text style={[styles.quickCategoryTitle, { color: '#E11D48' }]}>Study</Text>
-              <Text style={[styles.quickCategoryTitle, { color: '#E11D48' }]}>stress tips</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.quickCategoryCard, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
-              onPress={() => handleSend("I just want to talk")}
-              activeOpacity={0.8}
-            >
-              <View style={{ marginBottom: 6 }}><AppIcon name="chat" size={24} color="#2563EB" strokeWidth={2.2} /></View>
-              <Text style={[styles.quickCategoryTitle, { color: '#2563EB' }]}>I just</Text>
-              <Text style={[styles.quickCategoryTitle, { color: '#2563EB' }]}>want to talk</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Typing Indicator Bubble */}
-          {isTyping && (
-            <View style={[styles.msgRow, styles.aiRow]}>
-              <View style={styles.miniAvatar}>
-                <Image
-                  source={require('../../assets/ai_buddy_avatar.jpg')}
-                  style={styles.miniAvatarImg}
-                  resizeMode="contain"
-                />
-              </View>
-              <View style={[styles.bubble, styles.aiBubble, styles.typingBubble]}>
-                <View style={styles.dotPulseRow}>
-                  <View style={styles.typingDot} />
-                  <View style={styles.typingDot} />
-                  <View style={styles.typingDot} />
-                </View>
-              </View>
-            </View>
-          )}
-
-          {/* Decorative Corner Watermark */}
-          <View style={styles.cornerWatermark}>
-            <Text style={styles.watermarkText}>You got this ♡</Text>
-            <AppIcon name="leaf" size={24} color="#10B981" strokeWidth={2} />
-          </View>
-        </ScrollView>
-
-        {/* Pending Attachment Banner */}
-        {pendingAttachment && (
-          <View style={styles.pendingAttachmentBanner}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-              <AppIcon name="paperclip" size={14} color="#7C3AED" strokeWidth={2.2} />
-              {pendingAttachment.type === 'image' ? (
-                <>
-                  <Image source={{ uri: pendingAttachment.uri }} style={{ width: 26, height: 26, borderRadius: 6 }} />
-                  <Text style={styles.pendingAttachmentText} numberOfLines={1}>Attached: {pendingAttachment.fileName || 'Picture'}</Text>
-                </>
-              ) : (
-                <Text style={[styles.pendingAttachmentText, { color: pendingAttachment.color || '#7C3AED', fontWeight: '800' }]} numberOfLines={1}>
-                  Topic: {pendingAttachment.label}
-                </Text>
               )}
+
+              {/* Supportive footer badge without overlapping */}
+              <View style={styles.cornerWatermark}>
+                <AppIcon name="leaf" size={15} color="#10B981" strokeWidth={2} />
+                <Text style={styles.watermarkText}>{t('chat.youGotThis', 'You got this')} ♡</Text>
+              </View>
+            </ScrollView>
+
+            {/* Speech Notice or Status */}
+            {speechNotice ? (
+              <View style={styles.speechNoticeBanner}>
+                <Text style={styles.speechNoticeText}>ℹ {speechNotice}</Text>
+              </View>
+            ) : null}
+
+            {/* Floating Capsule Input Bar with Reusable VoiceInput */}
+            <View style={styles.inputContainer}>
+              <TouchableOpacity
+                style={styles.attachmentBtn}
+                onPress={() => handleSend("I want to share how I feel")}
+                activeOpacity={0.7}
+                accessibilityLabel="Share thoughts"
+              >
+                <AppIcon name="flower" size={18} color="#7C3AED" strokeWidth={2} />
+              </TouchableOpacity>
+
+              <TextInput
+                style={styles.inputField}
+                value={inputText}
+                onChangeText={setInputText}
+                placeholder={t('chat.inputPlaceholder', 'Type how you feel, in any language...')}
+                placeholderTextColor="#94A3B8"
+                onSubmitEditing={() => handleSend()}
+                returnKeyType="send"
+              />
+
+              <VoiceInput
+                value={inputText}
+                onChangeText={setInputText}
+                language={currentLangCode}
+                onAutoSend={() => handleSend()}
+              />
+
+              <TouchableOpacity
+                style={[styles.sendCircleBtn, !inputText.trim() && styles.sendCircleBtnDisabled]}
+                onPress={() => {
+                  if (isListening) stopListening();
+                  handleSend();
+                }}
+                disabled={!inputText.trim() && !isTyping}
+                activeOpacity={0.85}
+              >
+                <AppIcon name="send" size={15} color="#FFFFFF" strokeWidth={2.2} />
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity onPress={() => setPendingAttachment(null)} style={{ padding: 4 }}>
-              <AppIcon name="close" size={14} color="#94A3B8" strokeWidth={2.5} />
-            </TouchableOpacity>
           </View>
-        )}
-
-        {/* Floating Capsule Input Bar */}
-        <View style={[styles.inputContainer, isListening && styles.inputContainerListening]}>
-          <TouchableOpacity
-            style={styles.attachmentBtn}
-            onPress={handleOpenAttachmentPicker}
-            activeOpacity={0.7}
-            title="Attach a feeling topic or drawing"
-          >
-            <AppIcon name="paperclip" size={18} color="#7C3AED" strokeWidth={2.2} />
-          </TouchableOpacity>
-
-          <TextInput
-            style={styles.inputField}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder={isListening ? "Listening... Speak now 🎙️" : "Type a message..."}
-            placeholderTextColor={isListening ? "#EF4444" : "#94A3B8"}
-            onSubmitEditing={() => handleSend()}
-            returnKeyType="send"
-          />
-
-          <TouchableOpacity
-            style={[styles.micBtn, isListening && styles.micBtnListening]}
-            onPress={handleToggleVoiceInput}
-            activeOpacity={0.7}
-            title={isListening ? "Stop voice listening" : "Speak to AlphaBuddy"}
-          >
-            <AppIcon name="mic" size={18} color={isListening ? "#EF4444" : "#7C3AED"} strokeWidth={2.2} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.sendCircleBtn, !inputText.trim() && styles.sendCircleBtnDisabled]}
-            onPress={() => handleSend()}
-            disabled={!inputText.trim() && !isTyping}
-            activeOpacity={0.85}
-          >
-            <AppIcon name="send" size={15} color="#FFFFFF" strokeWidth={2.2} />
-          </TouchableOpacity>
-        </View>
-        </View>
         </KeyboardAvoidingView>
       </View>
     </View>
@@ -885,6 +966,18 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#F8FAFC',
+    gap: 8,
+  },
+  headerMobile: {
+    paddingHorizontal: 12,
+    paddingTop: Platform.OS === 'ios' ? 44 : 14,
+    paddingBottom: 12,
+    alignItems: 'flex-start',
+  },
+  headerLeftGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   circleIconBtn: {
     width: 42,
@@ -893,6 +986,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3F4F9',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  circleIconBtnMobile: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
   },
   backArrow: {
     fontSize: 20,
@@ -906,7 +1004,10 @@ const styles = StyleSheet.create({
     letterSpacing: 2,
   },
   headerCenter: {
+    flex: 1,
+    minWidth: 0,
     alignItems: 'center',
+    paddingHorizontal: 4,
   },
   headerTitle: {
     fontSize: 18,
@@ -1061,26 +1162,6 @@ const styles = StyleSheet.create({
     color: '#7C3AED',
     fontWeight: '700',
   },
-  quickCategoryRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginVertical: 16,
-  },
-  quickCategoryCard: {
-    flex: 1,
-    borderRadius: 18,
-    paddingVertical: 14,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-  },
-  quickCategoryTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    textAlign: 'center',
-    lineHeight: 14,
-  },
   typingBubble: {
     paddingVertical: 12,
     paddingHorizontal: 16,
@@ -1100,16 +1181,18 @@ const styles = StyleSheet.create({
     backgroundColor: '#8B5CF6',
   },
   cornerWatermark: {
-    alignItems: 'flex-end',
-    marginTop: 10,
-    paddingRight: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 18,
+    marginBottom: 8,
     opacity: 0.75,
   },
   watermarkText: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: '#8B5CF6',
     fontWeight: '700',
-    marginBottom: -6,
   },
   inputContainer: {
     flexDirection: 'row',
@@ -1162,146 +1245,87 @@ const styles = StyleSheet.create({
   sendCircleBtnDisabled: {
     opacity: 0.5,
   },
-
-  pendingAttachmentBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#EDE9FE',
-    borderWidth: 1,
-    borderColor: '#DDD6FE',
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    marginHorizontal: 16,
-    marginBottom: 8,
-  },
-  pendingAttachmentText: {
-    fontSize: 12,
-    color: '#6D28D9',
-    fontWeight: '700',
-    flex: 1,
-  },
-  inputContainerListening: {
-    borderColor: '#FCA5A5',
-    backgroundColor: '#FFF1F2',
-  },
-  micBtnListening: {
-    backgroundColor: '#FEE2E2',
-    borderRadius: 16,
-  },
-  msgAttachmentTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-    marginBottom: 6,
-    alignSelf: 'flex-start',
-  },
-  msgAttachmentTagText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  modalCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 22,
-    width: '100%',
-    maxWidth: 480,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.15,
-    shadowRadius: 20,
-  },
-  modalHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  modalTitleText: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#1E1B4B',
-  },
-  modalSubText: {
-    fontSize: 13,
-    color: '#64748B',
-    marginBottom: 16,
-    lineHeight: 18,
-  },
-  uploadCardOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#FAF5FF',
-    borderWidth: 1.5,
-    borderColor: '#E9D5FF',
-    borderRadius: 16,
-    padding: 12,
-    marginBottom: 16,
-  },
-  uploadOptionTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#6B21A8',
-  },
-  uploadOptionSub: {
-    fontSize: 11,
-    color: '#7E22CE',
-    marginTop: 2,
-  },
-  topicSectionHeader: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#475569',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 10,
-  },
-  topicsGrid: {
-    gap: 8,
-  },
-  topicPillCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 10,
-  },
-  topicIconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  topicPillLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#1E293B',
-  },
-  topicPillSub: {
-    fontSize: 11,
-    color: '#64748B',
-    marginTop: 1,
-  },
-
   sendArrowIcon: {
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '900',
     transform: [{ rotate: '0deg' }],
+  },
+  micBtnActive: {
+    backgroundColor: '#FEE2E2',
+    borderRadius: 18,
+  },
+  speakerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F5F3FF',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 12,
+    marginLeft: 8,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  speakerIcon: {
+    fontSize: 12,
+  },
+  speakerLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#7C3AED',
+  },
+  speechNoticeBanner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    backgroundColor: '#EFF6FF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  speechNoticeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1E40AF',
+    textAlign: 'center',
+  },
+  listeningBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    backgroundColor: '#FEF2F2',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+  },
+  recordingDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#DC2626',
+    marginRight: 8,
+  },
+  listeningBadgeText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#991B1B',
+  },
+  stopListeningBtn: {
+    backgroundColor: '#DC2626',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  stopListeningText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
 });

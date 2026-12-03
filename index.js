@@ -5,6 +5,8 @@ import { NavigationContainer } from '@react-navigation/native';
 import { StyleSheet, View, Platform } from 'react-native';
 
 import { AppNavigator } from './src/navigation/AppNavigator';
+import { Toast } from './src/components/Toast';
+import { FloatingGuideAssistant } from './src/components/FloatingGuideAssistant';
 
 // ─── WEB-ONLY: Fix React Native Web's default overflow:hidden & Scrollbars ──
 if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -13,6 +15,8 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
     const style = document.createElement('style');
     style.id = 'alphacare-scroll-fix';
   style.innerHTML = `
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700;800;900&display=swap');
+
     html, body {
       margin: 0;
       padding: 0;
@@ -20,6 +24,10 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
       height: 100%;
       overflow-x: hidden;
       overflow-y: auto;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans Devanagari', sans-serif;
+    }
+    * {
+      font-family: inherit;
     }
     #root {
       width: 100%;
@@ -60,12 +68,92 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
 }
 // ──────────────────────────────────────────────────────────────────────────────
 
+const NAV_STATE_KEY = '@alphacare_nav_state_v1';
+
+const PUBLIC_ROUTES = new Set([
+  'Splash',
+  'RoleSelection',
+  'ChildRegistration',
+  'ParentAuth',
+  'CounselorAuth',
+  'Login',
+  'ChildLogin',
+  'StaffLogin',
+  'OTP',
+]);
+
+const hasAnyLocalSession = () => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    if (window.localStorage.getItem('@alphacare_auth_token')) return true;
+    if (window.localStorage.getItem('@alphacare_user_role')) return true;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('sb-') && k.endsWith('-auth-token') && window.localStorage.getItem(k)) {
+        return true;
+      }
+    }
+  } catch (e) { }
+  return false;
+};
+
+const getInitialNavState = () => {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.sessionStorage) {
+    return undefined;
+  }
+  try {
+    const saved = window.sessionStorage.getItem(NAV_STATE_KEY);
+    if (!saved) return undefined;
+    const parsed = JSON.parse(saved);
+    const routes = parsed?.routes;
+    if (!Array.isArray(routes) || routes.length === 0) return undefined;
+    const activeRoute = routes[parsed.index ?? routes.length - 1];
+    if (!activeRoute || activeRoute.name === 'Splash') return undefined;
+    if (!PUBLIC_ROUTES.has(activeRoute.name) && !hasAnyLocalSession()) {
+      window.sessionStorage.removeItem(NAV_STATE_KEY);
+      return undefined;
+    }
+    return parsed;
+  } catch (e) {
+    return undefined;
+  }
+};
+
 function App() {
+  const [initialState] = React.useState(getInitialNavState);
+  const [currentRouteName, setCurrentRouteName] = React.useState(() => {
+    const routes = initialState?.routes;
+    if (Array.isArray(routes) && routes.length > 0) {
+      return routes[initialState.index ?? routes.length - 1]?.name || 'Splash';
+    }
+    return 'Splash';
+  });
+
   return (
     <View style={styles.root}>
-      <NavigationContainer>
+      <NavigationContainer
+        initialState={initialState}
+        onStateChange={(state) => {
+          if (state) {
+            const routes = state.routes || [];
+            const activeRoute = routes[state.index ?? routes.length - 1];
+            if (activeRoute?.name) {
+              setCurrentRouteName(activeRoute.name);
+            }
+            if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+              try {
+                if (activeRoute && activeRoute.name !== 'Splash') {
+                  window.sessionStorage.setItem(NAV_STATE_KEY, JSON.stringify(state));
+                }
+              } catch (e) {}
+            }
+          }
+        }}
+      >
         <AppNavigator />
       </NavigationContainer>
+      <FloatingGuideAssistant currentRouteName={currentRouteName} />
+      <Toast />
     </View>
   );
 }

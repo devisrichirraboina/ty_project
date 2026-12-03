@@ -31,7 +31,18 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
+!.env.example
+!backend/.env.example
+backend/.env
 .env*.local
+
+# backend runtime & local user records
+backend/.expo/
+backend/data/
+backend/node_modules/
+assets/videos/
 
 # typescript
 *.tsbuildinfo
@@ -39,22 +50,3 @@ yarn-error.*
 # generated native folders
 /ios
 /android
-
-# Local environment
-.env
-.env.*
-!.env.example
-
-# Logs and scratch
-*.log
-__pycache__/
-~$*
-scratch/
-
-backend/.env
-backend/.env.*
-!backend/.env.example
-backend/node_modules/
-
-# Heavy video binaries
-assets/videos/

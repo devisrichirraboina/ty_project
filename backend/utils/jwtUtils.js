@@ -58,8 +58,19 @@ function base64UrlDecode(base64UrlStr) {
  * @param {string} [expiresInOverride] Optional override for expiration (e.g. '1h', '2h')
  * @returns {string} Signed JWT token
  */
+function getSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('FATAL: JWT_SECRET must be configured in production environment.');
+    }
+    return 'alphacare_secure_jwt_secret_key_production_2026_x89!';
+  }
+  return secret;
+}
+
 function generateToken(payload, expiresInOverride = null) {
-  const secret = process.env.JWT_SECRET || 'alphacare_secure_jwt_secret_key_production_2026_x89!';
+  const secret = getSecret();
   const expiresInSetting = expiresInOverride || process.env.JWT_EXPIRES_IN || '1h';
   const durationMs = parseDurationToMs(expiresInSetting);
 
@@ -110,7 +121,7 @@ function verifyToken(token) {
 
   const [encodedHeader, encodedPayload, signature] = parts;
   const signatureInput = `${encodedHeader}.${encodedPayload}`;
-  const secret = process.env.JWT_SECRET || 'alphacare_secure_jwt_secret_key_production_2026_x89!';
+  const secret = getSecret();
 
   const expectedSignature = crypto
     .createHmac('sha256', secret)

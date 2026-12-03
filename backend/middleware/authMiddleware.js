@@ -12,12 +12,13 @@ const { createClient } = require('@supabase/supabase-js');
 let wsClient;
 try {
   wsClient = require('ws');
-} catch (e) {}
+} catch (e) { }
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://ykwtizyhuesoualndper.supabase.co';
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_XRp3vIKDY-fPmXn-5uct7g_57ky99Dd';
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 
-const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
     persistSession: false,
     autoRefreshToken: false,
@@ -85,15 +86,26 @@ async function authenticateUser(req, res, next) {
     }
 
     // Determine normalized role (child | parent | counselor | admin)
-    const roleFromMeta = (user.user_metadata?.role || '').toLowerCase();
-    let effectiveRole = roleFromMeta;
+    // Server-side security: Trust ONLY app_metadata.role or profiles table. Never user_metadata!
+    let effectiveRole = (user.app_metadata?.role || '').toLowerCase().trim();
 
     if (!effectiveRole) {
-      if (user.email === 'admin@alphacare.com') {
-        effectiveRole = 'admin';
-      } else {
-        effectiveRole = 'child';
+      try {
+        const { data: prof } = await supabaseAdmin
+          .from('profiles')
+          .select('role, status')
+          .eq('id', user.id)
+          .maybeSingle();
+        if (prof?.role) {
+          effectiveRole = prof.role.toLowerCase().trim();
+        }
+      } catch (profErr) {
+        // fallback
       }
+    }
+
+    if (!effectiveRole) {
+      effectiveRole = 'child';
     }
 
     // Attach authenticated user details to Express request

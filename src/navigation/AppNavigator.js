@@ -22,7 +22,9 @@ import { ParentDashboardScreen } from '../screens/ParentDashboardScreen';
 import { CounselorDashboardScreen } from '../screens/CounselorDashboardScreen';
 import { AdminDashboardScreen } from '../screens/AdminDashboardScreen';
 import { ParentAuthScreen, CounselorAuthScreen } from '../screens/RoleAuthScreen';
+import { StaffLoginScreen } from '../screens/StaffLoginScreen';
 import { CounselorChatScreen } from '../screens/CounselorChatScreen';
+import { withErrorBoundary } from '../components/ErrorBoundary';
 
 const Stack = createStackNavigator();
 
@@ -37,112 +39,122 @@ export const AppNavigator = () => {
     >
       <Stack.Screen
         name="Splash"
-        component={SplashScreen}
+        component={withErrorBoundary(SplashScreen, 'Splash')}
       />
 
       <Stack.Screen
         name="RoleSelection"
-        component={RoleSelectionScreen}
+        component={withErrorBoundary(RoleSelectionScreen, 'RoleSelection')}
       />
 
       <Stack.Screen
         name="ChildRegistration"
-        component={ChildRegistrationScreen}
+        component={withErrorBoundary(ChildRegistrationScreen, 'ChildRegistration')}
       />
 
       <Stack.Screen
         name="ParentAuth"
-        component={ParentAuthScreen}
+        component={withErrorBoundary(ParentAuthScreen, 'ParentAuth')}
       />
 
       <Stack.Screen
         name="CounselorAuth"
-        component={CounselorAuthScreen}
+        component={withErrorBoundary(CounselorAuthScreen, 'CounselorAuth')}
       />
 
       <Stack.Screen
         name="Login"
-        component={LoginScreen}
+        component={withErrorBoundary(LoginScreen, 'Login')}
+      />
+
+      <Stack.Screen
+        name="ChildLogin"
+        component={withErrorBoundary(LoginScreen, 'ChildLogin')}
+      />
+
+      <Stack.Screen
+        name="StaffLogin"
+        component={withErrorBoundary(StaffLoginScreen, 'StaffLogin')}
       />
 
       <Stack.Screen
         name="OTP"
-        component={OTPScreen}
+        component={withErrorBoundary(OTPScreen, 'OTP')}
       />
 
       <Stack.Screen
         name="ChildDashboard"
-        component={ChildDashboardScreen}
+        component={withErrorBoundary(ChildDashboardScreen, 'ChildDashboard')}
       />
 
       <Stack.Screen
         name="ParentDashboard"
-        component={ParentDashboardScreen}
+        component={withErrorBoundary(ParentDashboardScreen, 'ParentDashboard')}
       />
 
       <Stack.Screen
         name="CounselorDashboard"
-        component={CounselorDashboardScreen}
+        component={withErrorBoundary(CounselorDashboardScreen, 'CounselorDashboard')}
       />
 
       <Stack.Screen
         name="AdminDashboard"
-        component={AdminDashboardScreen}
+        component={withErrorBoundary(AdminDashboardScreen, 'AdminDashboard')}
       />
 
       <Stack.Screen
         name="Questionnaire"
-        component={QuestionnaireScreen}
+        component={withErrorBoundary(QuestionnaireScreen, 'Questionnaire')}
       />
 
       <Stack.Screen
         name="Chatbot"
-        component={ChatbotScreen}
+        component={withErrorBoundary(ChatbotScreen, 'Chatbot')}
       />
 
       <Stack.Screen
         name="StressBusters"
-        component={StressBustersScreen}
+        component={withErrorBoundary(StressBustersScreen, 'StressBusters')}
       />
 
       <Stack.Screen
         name="BreatheWithMe"
-        component={BreatheWithMeScreen}
+        component={withErrorBoundary(BreatheWithMeScreen, 'BreatheWithMe')}
       />
 
       <Stack.Screen
         name="CalmMemory"
-        component={CalmMemoryScreen}
+        component={withErrorBoundary(CalmMemoryScreen, 'CalmMemory')}
       />
 
       <Stack.Screen
         name="ColorCalm"
-        component={ColorCalmScreen}
+        component={withErrorBoundary(ColorCalmScreen, 'ColorCalm')}
       />
 
       <Stack.Screen
         name="BubbleBreak"
-        component={BubbleBreakScreen}
+        component={withErrorBoundary(BubbleBreakScreen, 'BubbleBreak')}
       />
 
       <Stack.Screen
         name="ZenGarden"
-        component={ZenGardenScreen}
+        component={withErrorBoundary(ZenGardenScreen, 'ZenGarden')}
       />
 
       <Stack.Screen
         name="Journal"
-        component={JournalScreen}
+        component={withErrorBoundary(JournalScreen, 'Journal')}
       />
 
       <Stack.Screen
         name="CounselorChat"
-        component={CounselorChatScreen}
+        component={withErrorBoundary(CounselorChatScreen, 'CounselorChat')}
       />
 
       <Stack.Screen
         name="FacialEmotion"
-        component={FacialEmotionScreen}
+        component={withErrorBoundary(FacialEmotionScreen, 'FacialEmotion')}
       />
     </Stack.Navigator>
   );

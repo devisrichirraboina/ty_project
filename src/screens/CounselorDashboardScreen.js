@@ -16,10 +16,14 @@ import { supabase } from '../services/supabaseClient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BarChart } from '../components/charts/BarChart';
 import { NotificationCenterModal } from '../components/NotificationCenterModal';
+import { LanguageDropdown } from '../components/LanguageDropdown';
+import { CalendarPicker } from '../components/CalendarPicker';
+import { useTranslation } from 'react-i18next';
 import { getApiHost } from '../services/apiConfig';
-import { enforceScreenRole, clearUserAuthSession } from '../services/authGuard';
+import { enforceScreenRole, clearUserAuthSession, getOrMigrateUserStorage, setUserStorage } from '../services/authGuard';
 
 export const CounselorDashboardScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 950;
   const isTablet = width >= 650 && width < 950;
@@ -44,6 +48,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
   const [sessions, setSessions] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
   const [inboundSharedReports, setInboundSharedReports] = useState([]);
+  const [safetyReports, setSafetyReports] = useState([]);
   const [isReportSaving, setIsReportSaving] = useState(false);
 
   // UI / Filter States
@@ -78,6 +83,8 @@ export const CounselorDashboardScreen = ({ navigation }) => {
     next_session_date: '',
     case_status: 'Active'
   });
+  const [showSessionDatePicker, setShowSessionDatePicker] = useState(false);
+  const [showNextSessionDatePicker, setShowNextSessionDatePicker] = useState(false);
 
   // Modal: New Recommendation
   const [isRecModalVisible, setIsRecModalVisible] = useState(false);
@@ -89,7 +96,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
     priority: 'Normal'
   });
 
-  // Modal: Referral / Clinical Report
+  // Modal: Referral / {t('counselorDashboard.clinicalReport', 'Clinical Report')}
   const [isReportModalVisible, setIsReportModalVisible] = useState(false);
   const [reportChild, setReportChild] = useState(null);
   const [referralNote, setReferralNote] = useState('');
@@ -107,13 +114,26 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
   const fetchCounselorUnreadNotifs = async () => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
+      let token = await AsyncStorage.getItem('@alphacare_auth_token_counselor');
+      if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        token = window.localStorage.getItem('@alphacare_auth_token_counselor');
+      }
+      if (!token) {
+        token = await AsyncStorage.getItem('@alphacare_auth_token');
+        if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          token = window.localStorage.getItem('@alphacare_auth_token');
+        }
+      }
+      if (!token) {
+        const { data: { session } } = await supabase.auth.getSession();
+        token = session?.access_token;
+      }
+      if (!token) return;
       const apiHost = getApiHost();
 
       const res = await fetch(`${apiHost}/api/notifications/unread-count`, {
         headers: {
-          'Authorization': `Bearer ${token || ''}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
         }
       });
@@ -129,23 +149,95 @@ export const CounselorDashboardScreen = ({ navigation }) => {
   const fetchCounselorData = async () => {
     setIsLoading(true);
     try {
+      const readKey = async (key) => {
+        let val = await AsyncStorage.getItem(key).catch(() => null);
+        if (!val && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          val = window.localStorage.getItem(key);
+        }
+        return val || '';
+      };
+
+      const isGenericCounselorName = (val) => {
+        const clean = String(val || '').trim().toLowerCase();
+        return !clean || clean === 'alphacare counselor' || clean === 'counselor' || clean === 'user' || clean === 'friend';
+      };
+
+      const decodeJwtPayload = (jwtToken) => {
+        try {
+          const parts = String(jwtToken || '').split('.');
+          if (parts.length !== 3 || typeof atob !== 'function') return null;
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          return JSON.parse(decodeURIComponent(escape(atob(b64))));
+        } catch (e) {
+          return null;
+        }
+      };
+
+      let localToken = (await readKey('@alphacare_auth_token_counselor')) || (await readKey('@alphacare_auth_token'));
+      let storedCounselorName = await readKey('@alphacare_counselor_name');
+      let storedActiveName = await readKey('@alphacare_active_user_name');
+      let storedEmail =
+        (await readKey('@alphacare_counselor_email')) ||
+        (await readKey('@alphacare_active_user_email')) ||
+        (await readKey('@alphacare_last_registered_email_counselor')) ||
+        (await readKey('@alphacare_last_registered_email'));
+
       let user = null;
-      try {
-        const { data } = await supabase.auth.getUser();
-        user = data?.user;
-      } catch (e) {}
+      const jwtPayload = localToken ? decodeJwtPayload(localToken) : null;
+      if (localToken && jwtPayload && (!jwtPayload.role || jwtPayload.role === 'counselor' || jwtPayload.role === 'admin')) {
+        user = {
+          id: jwtPayload.sub || 'counselor_active',
+          email: jwtPayload.email || storedEmail || '',
+          user_metadata: {
+            role: jwtPayload.role || 'counselor',
+            name: jwtPayload.name || storedCounselorName || storedActiveName || '',
+          }
+        };
+        try {
+          const meRes = await fetch(`${getApiHost()}/api/auth/me`, {
+            headers: {
+              'Authorization': `Bearer ${localToken}`,
+              'Content-Type': 'application/json'
+            }
+          });
+          if (meRes.ok) {
+            const meData = await meRes.json();
+            if (meData?.user?.id) {
+              const meName =
+                meData.user.user_metadata?.full_name ||
+                meData.user.user_metadata?.name ||
+                meData.token_details?.name ||
+                user.user_metadata.name;
+              user = {
+                ...meData.user,
+                user_metadata: {
+                  ...(meData.user.user_metadata || {}),
+                  role: meData.role || 'counselor',
+                  name: meName
+                }
+              };
+            }
+          }
+        } catch (meErr) { }
+      }
 
       if (!user) {
-        let storedEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-        if (!storedEmail && typeof window !== 'undefined' && window.localStorage) {
-          storedEmail = window.localStorage.getItem('@alphacare_last_registered_email');
-        }
+        try {
+          const { data } = await supabase.auth.getUser();
+          user = data?.user;
+        } catch (e) { }
+      }
+
+      if (!user) {
+        const fallbackName = !isGenericCounselorName(storedCounselorName)
+          ? storedCounselorName
+          : (!isGenericCounselorName(storedActiveName) ? storedActiveName : '');
         user = {
-          id: 'counselor_veda_01',
-          email: storedEmail || 'veda.siddi@alphacare.com',
+          id: 'counselor_active',
+          email: storedEmail || 'counselor@alphacare.com',
           user_metadata: {
             role: 'counselor',
-            name: 'Dr. Veda Siddi'
+            name: fallbackName
           }
         };
       }
@@ -154,18 +246,70 @@ export const CounselorDashboardScreen = ({ navigation }) => {
       // Fetch Counselor Profile
       let cProfile = null;
       try {
-        const { data } = await supabase
-          .from('counselor_profiles')
-          .select('*')
-          .eq('user_id', user.id)
-          .maybeSingle();
-        cProfile = data;
-      } catch (e) {}
+        if (user?.id && user.id !== 'counselor_active') {
+          const { data } = await supabase
+            .from('counselor_profiles')
+            .select('*')
+            .eq('user_id', user.id)
+            .maybeSingle();
+          cProfile = data;
+        }
+      } catch (e) { }
 
-      setCounselorProfile(cProfile || { 
-        full_name: user.user_metadata?.name || 'Dr. Veda Siddi',
-        qualification: 'Clinical Psychologist (RCI)',
-        specialization: 'Adolescent Mood & Stress Interventions'
+      // Fallback lookup from /api/counselors/approved if full_name is still generic
+      if (!cProfile || isGenericCounselorName(cProfile.full_name)) {
+        try {
+          const appRes = await fetch(`${getApiHost()}/api/counselors/approved`);
+          if (appRes.ok) {
+            const appJson = await appRes.json();
+            const list = Array.isArray(appJson?.counselors) ? appJson.counselors : [];
+            const effectiveEmailLower = String(user?.email || storedEmail || '').trim().toLowerCase();
+            const matched = list.find(
+              (c) =>
+                (user?.id && String(c.user_id) === String(user.id)) ||
+                (effectiveEmailLower && String(c.email || '').trim().toLowerCase() === effectiveEmailLower)
+            );
+            if (matched) {
+              cProfile = {
+                ...(cProfile || {}),
+                ...matched,
+                full_name: matched.full_name || matched.name || cProfile?.full_name
+              };
+            }
+          }
+        } catch (e) { }
+      }
+
+      const emailToDisplayName = (em) => {
+        const prefix = String(em || '').split('@')[0].replace(/[._0-9-]+/g, ' ').trim();
+        if (!prefix || prefix.toLowerCase() === 'counselor') return '';
+        return prefix.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+      };
+
+      const candidateNames = [
+        cProfile?.full_name,
+        user?.user_metadata?.full_name,
+        user?.user_metadata?.name,
+        storedCounselorName,
+        storedActiveName,
+        emailToDisplayName(user?.email || storedEmail)
+      ];
+      const resolvedCounselorName = candidateNames.find((n) => !isGenericCounselorName(n))?.trim() || 'Counselor';
+
+      try {
+        await AsyncStorage.setItem('@alphacare_counselor_name', resolvedCounselorName);
+        await AsyncStorage.setItem('@alphacare_active_user_name', resolvedCounselorName);
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem('@alphacare_counselor_name', resolvedCounselorName);
+          window.localStorage.setItem('@alphacare_active_user_name', resolvedCounselorName);
+        }
+      } catch (e) { }
+
+      setCounselorProfile({
+        ...(cProfile || {}),
+        full_name: resolvedCounselorName,
+        qualification: cProfile?.qualification || 'Child Psychologist',
+        specialization: cProfile?.specialization || 'Adolescent Mood & Stress Interventions'
       });
 
       // Fetch assigned children mapping
@@ -204,229 +348,100 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         }
       }
 
-      // Check if any student directly shared report via AsyncStorage
-      let localSharedReport = null;
-      let studentName = 'Devisri chirraboina';
+      // Check backend /api/shared-reports ONLY for this counselor (real reports, never stale cross-user data)
+      const matchedSharedReports = [];
+      let sharedApiSucceeded = false;
       try {
-        const storedRep = await AsyncStorage.getItem('@alphacare_last_shared_report');
-        if (storedRep) {
-          localSharedReport = JSON.parse(storedRep);
-          if (localSharedReport.childName && localSharedReport.childName !== 'Student' && localSharedReport.childName !== 'Child') {
-            studentName = localSharedReport.childName;
-          }
-        }
-      } catch (e) {
-        console.log('Error reading local shared report:', e);
-      }
-
-      if (localSharedReport) {
-        const counselorName = counselorProfile?.full_name?.toLowerCase() || '';
-        const targetCounselorMatches = !localSharedReport.counselorId ||
-                                       localSharedReport.counselorId === user.id ||
-                                       (localSharedReport.counselorName && counselorName && localSharedReport.counselorName.toLowerCase().includes(counselorName));
-
-        if (targetCounselorMatches) {
-          setInboundSharedReports([localSharedReport]);
-
-          // Student shared report represents an assigned case.
-          const studentId = localSharedReport.childId || 'student_case';
-          if (!studentName || studentName === 'Student' || studentName === 'Child') {
-            studentName = localSharedReport.childName || 'Devisri chirraboina';
-          }
-          const studentAge = localSharedReport.age || 14;
-          const rawRisk = (localSharedReport.riskLevel || 'High').toUpperCase();
-          const studentRisk = rawRisk.includes('CRITICAL') ? 'CRITICAL' : rawRisk.includes('HIGH') ? 'HIGH' : rawRisk.includes('MODERATE') ? 'MEDIUM' : 'LOW';
-
-          // Resolve real child name from multiple sources if cached name is generic
-          if (studentName === 'Student' || studentName === 'Child') {
-            let resolvedName = null;
-
-            // 1. Try child_profiles in Supabase
-            try {
-              const { data: childRealProfile } = await supabase
-                .from('child_profiles')
-                .select('name')
-                .eq('user_id', studentId)
-                .maybeSingle();
-              if (childRealProfile?.name && childRealProfile.name !== 'Student') {
-                resolvedName = childRealProfile.name;
-              }
-            } catch (nameErr) {}
-
-            // 2. Try AsyncStorage saved profiles list (stored during child registration)
-            if (!resolvedName) {
-              try {
-                const savedProfilesStr = await AsyncStorage.getItem('@alphacare_saved_profiles_list');
-                if (savedProfilesStr) {
-                  const savedProfiles = JSON.parse(savedProfilesStr);
-                  if (Array.isArray(savedProfiles) && savedProfiles.length > 0) {
-                    // Use the most recent profile (last registered child)
-                    const latestProfile = savedProfiles[savedProfiles.length - 1];
-                    if (latestProfile?.name && latestProfile.name !== 'Student') {
-                      resolvedName = latestProfile.name;
-                      // Also create child_profiles entry in Supabase for future lookups
-                      try {
-                        await supabase.from('child_profiles').upsert({
-                          user_id: studentId,
-                          name: resolvedName,
-                          age: latestProfile.age || 14
-                        }, { onConflict: 'user_id' });
-                      } catch (upsertErr) {}
-                    }
-                  }
-                }
-              } catch (lsErr) {}
-            }
-
-            // 3. Try getting from current auth user metadata (if child is currently logged in on same device)
-            if (!resolvedName) {
-              try {
-                const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-                if (lastEmail) {
-                  const savedProfilesStr = await AsyncStorage.getItem('@alphacare_saved_profiles_list');
-                  if (savedProfilesStr) {
-                    const profiles2 = JSON.parse(savedProfilesStr);
-                    const match = profiles2.find(p => p.email === lastEmail);
-                    if (match?.name && match.name !== 'Student') {
-                      resolvedName = match.name;
-                    }
-                  }
-                }
-              } catch (e3) {}
-            }
-
-            if (resolvedName) {
-              studentName = resolvedName;
-              // Update cached report with real name
-              localSharedReport.childName = studentName;
-              try {
-                await AsyncStorage.setItem('@alphacare_last_shared_report', JSON.stringify(localSharedReport));
-              } catch (cacheErr) {}
-            }
-          }
-
-          const existingProfileIndex = profiles.findIndex(p => p.user_id === studentId || (p.name && p.name.toLowerCase() === studentName.toLowerCase()));
-          if (existingProfileIndex === -1) {
-            profiles.push({
-              user_id: studentId,
-              name: studentName,
-              age: studentAge,
-              created_at: localSharedReport.timestamp || new Date().toISOString(),
-              isLocalSharedCase: true,
-              riskCategory: studentRisk,
-            });
-          } else {
-            profiles[existingProfileIndex].isLocalSharedCase = true;
-            profiles[existingProfileIndex].riskCategory = studentRisk;
-            if (!profiles[existingProfileIndex].name || profiles[existingProfileIndex].name === 'Student') {
-              profiles[existingProfileIndex].name = studentName;
-            }
-          }
-
-          if (!childIds.includes(studentId)) {
-            childIds.push(studentId);
-          }
-        }
-      }
-
-      // Ensure all registered children from child_profiles are always included in the counselor's caseload
-      try {
-        const { data: allChildProfiles } = await supabase
-          .from('child_profiles')
-          .select('*')
-          .order('created_at', { ascending: false });
-
-        if (allChildProfiles && allChildProfiles.length > 0) {
-          const existingIds = new Set(profiles.map(p => p.user_id));
-          allChildProfiles.forEach(child => {
-            if (!existingIds.has(child.user_id)) {
-              profiles.push(child);
-              if (!childIds.includes(child.user_id)) {
-                childIds.push(child.user_id);
-              }
-            } else {
-              // Update existing profile with real name from DB if current name is generic
-              const existingIdx = profiles.findIndex(p => p.user_id === child.user_id);
-              if (existingIdx !== -1) {
-                const currentName = profiles[existingIdx].name || '';
-                const isGenericName = !currentName || currentName === 'Student' || currentName === 'Child' || currentName === 'Patient';
-                if (isGenericName && child.name && child.name !== 'Student') {
-                  profiles[existingIdx].name = child.name;
-                }
-                // Also update age if missing
-                if (!profiles[existingIdx].age && child.age) {
-                  profiles[existingIdx].age = child.age;
-                }
-              }
+        const authToken = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+        if (authToken) {
+          const srRes = await fetch(`${getApiHost()}/api/shared-reports`, {
+            headers: {
+              'Authorization': `Bearer ${authToken}`,
+              'Content-Type': 'application/json'
             }
           });
-        }
-      } catch (allChildErr) {
-        console.warn('Child profiles caseload fetch note:', allChildErr);
-      }
-
-      // Ensure any locally registered child profiles from AsyncStorage are also in caseload
-      try {
-        const savedProfilesStr = await AsyncStorage.getItem('@alphacare_saved_profiles_list');
-        if (savedProfilesStr) {
-          const savedProfiles = JSON.parse(savedProfilesStr);
-          if (Array.isArray(savedProfiles)) {
-            savedProfiles.forEach(sp => {
-              if (sp.name && sp.name !== 'Student' && sp.name !== 'Child') {
-                const existingIdx = profiles.findIndex(p => 
-                  p.user_id === sp.id || 
-                  p.user_id === sp.user_id || 
-                  (p.name && p.name.toLowerCase() === sp.name.toLowerCase())
-                );
-                if (existingIdx === -1) {
-                  profiles.push({
-                    user_id: sp.id || sp.user_id || `child_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-                    name: sp.name,
-                    age: sp.age || 14,
-                    created_at: sp.created_at || new Date().toISOString(),
-                    riskCategory: sp.riskCategory || 'HIGH'
-                  });
-                }
-              }
-            });
+          if (srRes.ok) {
+            sharedApiSucceeded = true;
+            const srJson = await srRes.json();
+            if (Array.isArray(srJson?.reports)) {
+              srJson.reports.forEach((rep) => matchedSharedReports.push(rep));
+            }
           }
         }
-      } catch (lsErr) {
-        console.warn('Saved profiles list fetch note:', lsErr);
+      } catch (srErr) {
+        console.log('Shared reports fetch note:', srErr?.message || srErr);
       }
 
-      // Ensure student from active chat or linked counselor is always present in caseload
+      // Only fall back to cached @alphacare_last_shared_report if backend was unreachable AND strictly matches this counselor's ID
+      if (!sharedApiSucceeded) {
+        try {
+          let storedRep = await AsyncStorage.getItem('@alphacare_last_shared_report');
+          if (!storedRep && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            storedRep = window.localStorage.getItem('@alphacare_last_shared_report');
+          }
+          if (storedRep) {
+            const localRep = JSON.parse(storedRep);
+            if (localRep?.counselorId && String(localRep.counselorId) === String(user.id)) {
+              matchedSharedReports.push(localRep);
+            }
+          }
+        } catch (e) { }
+      }
+
+      // Clean out any legacy mock/unscoped profile lists so old stale students never reappear
       try {
-        const linkedCounselorStr = await AsyncStorage.getItem('@alphacare_linked_counselor');
-        const activeChatStr = await AsyncStorage.getItem('@alphacare_active_counselor_chat');
-        let knownStudentName = studentName;
-        if (!knownStudentName || knownStudentName === 'Student' || knownStudentName === 'Child') {
-          const email = await AsyncStorage.getItem('@alphacare_last_registered_email');
-          if (email && email.includes('chirraboinad')) knownStudentName = 'Devisri chirraboina';
+        await AsyncStorage.removeItem('@alphacare_saved_profiles_list');
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem('@alphacare_saved_profiles_list');
         }
+      } catch (e) { }
 
-        const targetChildName = knownStudentName || 'Devisri chirraboina';
-        const alreadyInCaseload = profiles.some(p => 
-          (p.name && (p.name.toLowerCase().includes('devi') || p.name.toLowerCase().includes('chirraboina')))
-        );
+      setInboundSharedReports(matchedSharedReports);
+      for (const repItem of matchedSharedReports) {
+        const studentId = repItem.childId;
+        if (!studentId) continue;
+        const resolvedRepChildName = repItem.childName || 'Student';
+        const studentAge = repItem.age || null;
+        const rawRisk = (repItem.riskLevel || repItem.reportData?.level || 'LOW').toUpperCase();
+        const studentRisk = rawRisk.includes('CRITICAL')
+          ? 'CRITICAL'
+          : rawRisk.includes('HIGH')
+            ? 'HIGH'
+            : rawRisk.includes('MODERATE') || rawRisk.includes('MEDIUM')
+              ? 'MEDIUM'
+              : 'LOW';
 
-        if (!alreadyInCaseload) {
-          profiles.unshift({
-            user_id: localSharedReport?.childId || 'student_case',
-            name: targetChildName,
-            age: 14,
-            created_at: new Date().toISOString(),
-            riskCategory: 'HIGH',
-            isLocalSharedCase: true
+        const existingProfileIndex = profiles.findIndex((p) => String(p.user_id) === String(studentId));
+        if (existingProfileIndex === -1) {
+          profiles.push({
+            user_id: studentId,
+            name: resolvedRepChildName,
+            age: studentAge,
+            created_at: repItem.timestamp || repItem.created_at || new Date().toISOString(),
+            isLocalSharedCase: true,
+            riskCategory: studentRisk,
+            sharedReport: repItem,
           });
-          if (!childIds.includes('student_case')) childIds.push('student_case');
+        } else {
+          profiles[existingProfileIndex].isLocalSharedCase = true;
+          profiles[existingProfileIndex].riskCategory = studentRisk;
+          if (!profiles[existingProfileIndex].sharedReport) {
+            profiles[existingProfileIndex].sharedReport = repItem;
+          }
+          if (!profiles[existingProfileIndex].name || profiles[existingProfileIndex].name === 'Student') {
+            profiles[existingProfileIndex].name = resolvedRepChildName;
+          }
         }
-      } catch (linkCaseErr) {}
 
-      // Fetch Active Alerts
+        if (!childIds.includes(studentId)) {
+          childIds.push(studentId);
+        }
+      }
+
+      // Fetch Active Alerts strictly for assigned/shared children of this counselor
       let alertsData = [];
       try {
-        const databaseChildIds = childIds.filter(childId => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(childId));
+        const databaseChildIds = childIds.filter(cId => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cId));
         if (databaseChildIds.length > 0) {
           const { data, error: alertsError } = await supabase
             .from('alerts')
@@ -436,54 +451,42 @@ export const CounselorDashboardScreen = ({ navigation }) => {
           if (!alertsError && data) {
             alertsData = data;
           }
-        } else {
-          // If no UUID childIds, query recent alerts directly
-          const { data: recentAlerts } = await supabase
-            .from('alerts')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(10);
-          if (recentAlerts) {
-            alertsData = recentAlerts;
-          }
         }
       } catch (alertsErr) {
         console.warn('Alerts fetch note:', alertsErr);
       }
 
       const mappedAlerts = (alertsData || []).map(alert => {
-        const child = profiles.find(p => p.user_id === alert.child_id);
+        const child = profiles.find(p => String(p.user_id) === String(alert.child_id));
         return {
           ...alert,
-          childName: child ? child.name : (alert.child_name || 'Child')
+          childName: child ? child.name : (alert.child_name || 'Student')
         };
       });
 
-      // If a report was shared directly by child, prepend as high-priority notification card
-      if (localSharedReport) {
-        const reportAlertId = 'shared_rep_' + (localSharedReport.timestamp || Date.now());
-        const finalAlertChildName = (studentName && studentName !== 'Student' && studentName !== 'Child')
-          ? studentName
-          : (localSharedReport.childName && localSharedReport.childName !== 'Student' && localSharedReport.childName !== 'Child'
-              ? localSharedReport.childName
-              : 'Devi');
-
-        const alreadyAlerted = mappedAlerts.some(a => a.id === reportAlertId || (a.childName === finalAlertChildName && a.risk_level === localSharedReport.riskLevel));
+      // Add real shared check-in reports from matchedSharedReports into Risk Alerts (newest first, no fake scores/names)
+      for (const repItem of matchedSharedReports) {
+        const reportAlertId = repItem.id || `shared_rep_${repItem.childId}_${repItem.timestamp || ''}`;
+        const repChildName = repItem.childName || 'Student';
+        const repScore = repItem.score ?? repItem.reportData?.score;
+        const repRisk = repItem.riskLevel || repItem.reportData?.level || 'Moderate';
+        const alreadyAlerted = mappedAlerts.some((a) => String(a.id) === String(reportAlertId));
         if (!alreadyAlerted) {
           mappedAlerts.unshift({
             id: reportAlertId,
-            child_id: localSharedReport.childId || 'child_case',
-            childName: finalAlertChildName,
-            risk_level: localSharedReport.riskLevel || 'High',
+            child_id: repItem.childId,
+            childName: repChildName,
+            risk_level: repRisk,
             contributing_factors: [
-              `Child ${finalAlertChildName} shared check-in report directly with you`,
-              `Wellness Stress Score: ${localSharedReport.score || 60}/60`,
-              localSharedReport.reportData?.description || 'Counselor guidance requested'
+              `${repChildName} shared a wellness check-in report with you`,
+              ...(repScore !== null && repScore !== undefined ? [`Wellness Stress Score: ${repScore}/100`] : []),
+              ...(Array.isArray(repItem.reportData?.rootTriggers) ? repItem.reportData.rootTriggers.slice(0, 2) : []),
+              ...(repItem.reportData?.situationDiagnosis ? [repItem.reportData.situationDiagnosis] : [])
             ],
-            status: localSharedReport.status || 'New',
-            created_at: localSharedReport.timestamp || new Date().toISOString(),
+            status: 'New',
+            created_at: repItem.timestamp || repItem.created_at || new Date().toISOString(),
             isDirectReportShare: true,
-            reportData: localSharedReport.reportData
+            reportData: repItem.reportData
           });
         }
       }
@@ -511,13 +514,13 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         if (storedAptsStr) {
           const storedApts = JSON.parse(storedAptsStr);
           const counselorDisplayName = counselorProfile?.full_name?.toLowerCase() || '';
-          
+
           storedApts.forEach(sa => {
             // Check if this appointment belongs to this counselor
-            const matchesCounselor = !sa.counselor_id || 
-                                     sa.counselor_id === user.id || 
-                                     (sa.counselorName && counselorDisplayName && sa.counselorName.toLowerCase().includes(counselorDisplayName));
-            
+            const matchesCounselor = !sa.counselor_id ||
+              sa.counselor_id === user.id ||
+              (sa.counselorName && counselorDisplayName && sa.counselorName.toLowerCase().includes(counselorDisplayName));
+
             if (matchesCounselor && !mappedAppointments.some(m => m.id === sa.id)) {
               // Ensure correct child name is displayed (if assigned to Pihu, show Pihu)
               const matchedChild = profiles.find(p => p.user_id === sa.child_id);
@@ -643,7 +646,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
         let latestAssessment = null;
         let stressHistory = [];
-        let riskCategory = child.riskCategory || 'HIGH';
+        let riskCategory = child.riskCategory || 'LOW';
 
         if (stressData && stressData.length > 0) {
           latestAssessment = stressData[0];
@@ -661,22 +664,44 @@ export const CounselorDashboardScreen = ({ navigation }) => {
               topLabel: item.stress_level === 'Critical' || item.stress_level === 'High' ? '⚠️' : ''
             };
           });
-        } else if (localSharedReport || child.isLocalSharedCase) {
-          const reportScore = localSharedReport?.score || 60;
-          const reportRisk = localSharedReport?.riskLevel || 'High';
-          riskCategory = reportRisk.toUpperCase().includes('CRITICAL') ? 'CRITICAL' : 'HIGH';
-          latestAssessment = {
-            stress_level: reportRisk,
-            final_stress_score: reportScore,
-            created_at: localSharedReport?.timestamp || new Date().toISOString()
-          };
-          stressHistory = [
-            {
-              label: 'Today',
-              value: reportScore,
-              topLabel: '⚠️'
+        }
+
+        // Apply real shared report metrics when newer or when DB has no assessment rows
+        const sr = child.sharedReport;
+        if (sr) {
+          const srTime = new Date(sr.timestamp || sr.created_at || 0).getTime();
+          const dbTime = latestAssessment ? new Date(latestAssessment.created_at || 0).getTime() : 0;
+          if (!latestAssessment || srTime >= dbTime) {
+            const reportScore = sr.score ?? sr.reportData?.score ?? null;
+            const reportRisk = sr.riskLevel || sr.reportData?.level || 'Moderate';
+            const upperRisk = String(reportRisk).toUpperCase();
+            riskCategory = upperRisk.includes('CRITICAL')
+              ? 'CRITICAL'
+              : upperRisk.includes('HIGH')
+                ? 'HIGH'
+                : upperRisk.includes('MODERATE') || upperRisk.includes('MEDIUM')
+                  ? 'MEDIUM'
+                  : 'LOW';
+            latestAssessment = {
+              stress_level: reportRisk,
+              final_stress_score: reportScore,
+              contributing_factors: sr.reportData?.rootTriggers || [],
+              diagnosis: sr.reportData?.situationDiagnosis || sr.reportData?.description || '',
+              created_at: sr.timestamp || sr.created_at || new Date().toISOString()
+            };
+            if (reportScore !== null && reportScore !== undefined) {
+              stressHistory = [
+                {
+                  label: 'Shared',
+                  value: reportScore,
+                  topLabel: riskCategory === 'CRITICAL' || riskCategory === 'HIGH' ? '⚠️' : ''
+                }
+              ];
             }
-          ];
+          }
+          if (!latestMood && sr.reportData?.dominantMood) {
+            latestMood = { mood: sr.reportData.dominantMood };
+          }
         }
 
         return {
@@ -694,10 +719,83 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
       setAssignedChildren(enrichedChildren);
 
+      // Fetch Logged Safety & Bullying Incident Reports (M15) from Backend + Local Storage
+      try {
+        let remoteReports = [];
+        try {
+          let token = await AsyncStorage.getItem('@alphacare_auth_token');
+          if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            token = window.localStorage.getItem('@alphacare_auth_token');
+          }
+          if (!token) {
+            const { data: { session } } = await supabase.auth.getSession();
+            token = session?.access_token;
+          }
+          if (token) {
+            const repRes = await fetch(`${getApiHost()}/api/safety-reports`, {
+              headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (repRes.ok) {
+              const repJson = await repRes.json();
+              if (Array.isArray(repJson.reports)) remoteReports = repJson.reports;
+            }
+          }
+        } catch (e) { }
+
+        const storedReportsStr = await AsyncStorage.getItem('@alphacare_safety_reports');
+        const localReports = storedReportsStr ? JSON.parse(storedReportsStr) : [];
+        const mergedReports = [...remoteReports];
+        if (Array.isArray(localReports)) {
+          localReports.forEach((lr) => {
+            if (!mergedReports.some((mr) => String(mr.id) === String(lr.id))) {
+              mergedReports.push(lr);
+            }
+          });
+        }
+        mergedReports.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+        setSafetyReports(mergedReports);
+      } catch (repErr) {
+        console.log('Error reading safety reports on counselor:', repErr);
+      }
+
     } catch (err) {
       console.error('Error fetching counselor workspace:', err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleUpdateReportStatus = async (reportId, newStatus) => {
+    try {
+      const updated = safetyReports.map(r => r.id === reportId ? { ...r, status: newStatus } : r);
+      setSafetyReports(updated);
+      await AsyncStorage.setItem('@alphacare_safety_reports', JSON.stringify(updated));
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('@alphacare_safety_reports', JSON.stringify(updated));
+      }
+
+      let token = await AsyncStorage.getItem('@alphacare_auth_token_counselor');
+      if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        token = window.localStorage.getItem('@alphacare_auth_token_counselor');
+      }
+      if (!token) {
+        token = await AsyncStorage.getItem('@alphacare_auth_token');
+        if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          token = window.localStorage.getItem('@alphacare_auth_token');
+        }
+      }
+      if (token) {
+        await fetch(`${getApiHost()}/api/safety-reports/${encodeURIComponent(reportId)}/status`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ status: newStatus })
+        }).catch(() => { });
+      }
+    } catch (e) {
+      console.log('Error updating report status:', e);
     }
   };
 
@@ -709,7 +807,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
     try {
       const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(child.user_id);
-      
+
       let moodData = [];
       let allAssessments = [];
       let childSessionList = [];
@@ -754,17 +852,16 @@ export const CounselorDashboardScreen = ({ navigation }) => {
           {
             id: 'assessment_current',
             child_id: child.user_id,
-            final_stress_score: child.latestAssessment.final_stress_score || 60,
-            stress_level: child.latestAssessment.stress_level || 'High',
+            final_stress_score: child.latestAssessment.final_stress_score ?? null,
+            stress_level: child.latestAssessment.stress_level || child.riskCategory || 'Moderate',
+            contributing_factors: child.latestAssessment.contributing_factors || [],
             created_at: child.latestAssessment.created_at || new Date().toISOString()
           }
         ];
       }
 
       const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      const formattedMoods = (moodData.length > 0 ? moodData : [
-        { mood: 'Anxious', mood_score: 2, created_at: new Date().toISOString() }
-      ]).reverse().map(m => {
+      const formattedMoods = (moodData || []).slice().reverse().map(m => {
         const d = new Date(m.created_at);
         let icon = '😐';
         if (m.mood === 'Happy') icon = '😊';
@@ -783,16 +880,18 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
       setChildAssessments(allAssessments);
 
-      const formattedStress = (allAssessments.length > 0 ? allAssessments : [
-        { final_stress_score: child.latestAssessment?.final_stress_score || 60, created_at: new Date().toISOString() }
-      ]).reverse().map(item => {
-        const d = new Date(item.created_at);
-        return {
-          label: `${d.getMonth() + 1}/${d.getDate()}`,
-          value: item.final_stress_score || 0,
-          topLabel: `${item.final_stress_score || 0}`
-        };
-      });
+      const formattedStress = (allAssessments || [])
+        .filter((item) => item.final_stress_score !== null && item.final_stress_score !== undefined)
+        .slice()
+        .reverse()
+        .map(item => {
+          const d = new Date(item.created_at);
+          return {
+            label: `${d.getMonth() + 1}/${d.getDate()}`,
+            value: item.final_stress_score,
+            topLabel: `${item.final_stress_score}`
+          };
+        });
       setChildStressHistory(formattedStress);
 
       setChildSessions(childSessionList);
@@ -1180,7 +1279,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
   };
 
   const handleLogout = async () => {
-    await clearUserAuthSession();
+    await clearUserAuthSession(navigation);
     navigation.replace('RoleSelection');
   };
 
@@ -1251,12 +1350,13 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         <View style={styles.brandGroup}>
           <View style={styles.brandBadge}><Text style={styles.brandBadgeText}>🌿</Text></View>
           <View>
-            <Text style={styles.brandTitle}>AlphaCare Professional</Text>
-            <Text style={styles.brandSubtitle}>Clinical Child Wellbeing Portal</Text>
+            <Text style={styles.brandTitle}>{t('counselorDashboard.proTitle', 'AlphaCare Professional')}</Text>
+            <Text style={styles.brandSubtitle}>{t('counselorDashboard.clinicalPortal', 'Clinical Child Wellbeing Portal')}</Text>
           </View>
         </View>
 
         <View style={styles.topRightActions}>
+          <LanguageDropdown variant="compact" />
           <TouchableOpacity
             style={[styles.logoutBtn, { backgroundColor: '#EDE9FE', borderColor: '#C4B5FD', borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }]}
             onPress={() => {
@@ -1266,15 +1366,15 @@ export const CounselorDashboardScreen = ({ navigation }) => {
           >
             <Text style={{ fontSize: 13 }}>🔔</Text>
             <Text style={{ color: '#6D28D9', fontWeight: '800', fontSize: 12 }}>
-              Alerts{unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
+              {t('common.notifications', 'Alerts')}{unreadNotifCount > 0 ? ` (${unreadNotifCount})` : ''}
             </Text>
           </TouchableOpacity>
           <View style={styles.counselorMeta}>
-            <Text style={styles.counselorGreeting}>Good day,</Text>
-            <Text style={styles.counselorName}>{counselorProfile?.full_name || 'Counselor'}</Text>
+            <Text style={styles.counselorGreeting}>{t('counselorDashboard.goodDay', 'Good day,')}</Text>
+            <Text style={styles.counselorName}>{counselorProfile?.full_name || t('common.roleCounselor', 'Counselor')}</Text>
           </View>
           <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
-            <Text style={styles.logoutText}>Sign Out</Text>
+            <Text style={styles.logoutText}>{t('common.signOut', 'Sign Out')}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -1284,14 +1384,14 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         <View style={[styles.navBar, !isDesktop && styles.navBarMobile]}>
           <ScrollView horizontal={!isDesktop} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.navScroll}>
             {[
-              { id: 'overview', label: 'Clinical Overview', icon: '📊' },
-              { id: 'assigned', label: `Assigned Children (${totalAssigned})`, icon: '👧' },
-              { id: 'chats', label: `Child Chats 💬${inboundSharedReports.length > 0 ? ` (${inboundSharedReports.length} new)` : ''}`, icon: '💬' },
-              { id: 'risk_cases', label: `Risk Cases (${highRiskCases.length})`, icon: '⚠️' },
-              { id: 'sessions', label: 'Sessions & Notes', icon: '📝' },
-              { id: 'appointments', label: `Appointments (${pendingAppointments} new)`, icon: '🗓️' },
-              { id: 'recommendations', label: 'Recommendations', icon: '✨' },
-              { id: 'reports', label: 'Clinical Reports', icon: '📄' }
+              { id: 'overview', label: t('counselorDashboard.tabOverview', 'Clinical Overview'), icon: '📊' },
+              { id: 'assigned', label: `${t('counselorDashboard.tabAssigned', 'Assigned Students')} (${totalAssigned})`, icon: '👧' },
+              { id: 'chats', label: `${t('common.counselorChat', 'Child Chats')} 💬${inboundSharedReports.length > 0 ? ` (${inboundSharedReports.length} new)` : ''}`, icon: '💬' },
+              { id: 'risk_cases', label: `${t('counselorDashboard.tabRiskCases', 'Risk Cases')} (${highRiskCases.length})`, icon: '⚠️' },
+              { id: 'sessions', label: t('counselorDashboard.tabSessions', 'Sessions & Notes'), icon: '📝' },
+              { id: 'appointments', label: `${t('counselorDashboard.tabAppointments', 'Appointments')} (${pendingAppointments} new)`, icon: '🗓️' },
+              { id: 'recommendations', label: t('counselorDashboard.tabRecommendations', 'Recommendations'), icon: '✨' },
+              { id: 'reports', label: t('counselorDashboard.tabReports', 'Clinical Reports'), icon: '📄' }
             ].map(tab => (
               <TouchableOpacity
                 key={tab.id}
@@ -1310,17 +1410,40 @@ export const CounselorDashboardScreen = ({ navigation }) => {
           {isLoading ? (
             <View style={styles.loadingBox}>
               <ActivityIndicator size="large" color="#267A68" />
-              <Text style={styles.loadingText}>Loading assigned wellbeing cases securely...</Text>
+              <Text style={styles.loadingText}>{t('common.loading', 'Loading assigned wellbeing cases securely...')}</Text>
             </View>
           ) : (
             <>
+              {/* Back to Overview Breadcrumb */}
+              {activeTab !== 'overview' && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginBottom: 16,
+                    alignSelf: 'flex-start',
+                    backgroundColor: '#CCFBF1',
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                  }}
+                  onPress={() => setActiveTab('overview')}
+                  activeOpacity={0.7}
+                >
+                  <Text style={{ fontSize: 13, color: '#0F766E', fontWeight: '800' }}>
+                    ← {t('counselorDashboard.tabOverview', 'Clinical Overview')}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
               {/* TAB 1: CLINICAL OVERVIEW */}
               {activeTab === 'overview' && (
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeader}>
                     <View>
-                      <Text style={styles.sectionTitle}>Your Clinical Overview</Text>
-                      <Text style={styles.sectionSubtitle}>Real-time aggregated health metrics for assigned caseload</Text>
+                      <Text style={styles.sectionTitle}>{t('counselorDashboard.tabOverview', 'Your Clinical Overview')}</Text>
+                      <Text style={styles.sectionSubtitle}>{t('counselorDashboard.clinicalPortal', 'Real-time aggregated health metrics for assigned caseload')}</Text>
                     </View>
                     <View style={styles.actionRow}>
                       <TouchableOpacity style={styles.primaryActionBtn} onPress={() => {
@@ -1329,7 +1452,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                         }
                         setIsSessionModalVisible(true);
                       }}>
-                        <Text style={styles.primaryActionText}>+ Log Session</Text>
+                        <Text style={styles.primaryActionText}>+ {t('counselorDashboard.tabSessions', 'Log Session')}</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={styles.secondaryActionBtn} onPress={() => {
                         if (assignedChildren.length === 1) {
@@ -1337,7 +1460,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                         }
                         setIsRecModalVisible(true);
                       }}>
-                        <Text style={styles.secondaryActionText}>+ Prescribe Activity</Text>
+                        <Text style={styles.secondaryActionText}>+ {t('counselorDashboard.tabRecommendations', 'Prescribe Activity')}</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -1349,14 +1472,14 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                           <Text style={{ fontSize: 18 }}>🔔</Text>
                           <Text style={{ fontSize: 16, fontWeight: '900', color: '#6B21A8' }}>
-                            New Child Check-in Received!
+                            {t('counselorChat.sharedWellnessReport', 'New Child Check-in Received!')}
                           </Text>
                           <View style={{ backgroundColor: '#7C3AED', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
                             <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '900' }}>New</Text>
                           </View>
                         </View>
                         <Text style={{ fontSize: 13, color: '#4C1D95', marginTop: 4, lineHeight: 18 }}>
-                          Child <Text style={{ fontWeight: '800' }}>{inboundSharedReports[0]?.childName || 'Child'}</Text> completed their wellness assessment and requested guidance from you.
+                          {t('counselorChat.checkinSharedDesc', 'Child completed their wellness assessment and requested guidance from you.')}
                         </Text>
                       </View>
                       <TouchableOpacity
@@ -1370,7 +1493,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                           initialReport: inboundSharedReports[0]?.reportData
                         })}
                       >
-                        <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '900' }}>View Report & Open Chat 💬</Text>
+                        <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '900' }}>{t('counselorChat.connectedOpenChat', 'View Report & Open Chat 💬')}</Text>
                       </TouchableOpacity>
                     </View>
                   )}
@@ -1378,24 +1501,24 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                   {/* STAT METRICS CARDS */}
                   <View style={styles.metricsGrid}>
                     <View style={[styles.metricCard, { borderLeftColor: '#267A68' }]}>
-                      <Text style={styles.metricLabel}>Assigned Children</Text>
+                      <Text style={styles.metricLabel}>{t('counselorDashboard.tabAssigned', 'Assigned Students')}</Text>
                       <Text style={styles.metricValue}>{totalAssigned}</Text>
-                      <Text style={styles.metricNote}>Active clinical assignments</Text>
+                      <Text style={styles.metricNote}>{t('common.status', 'Active clinical assignments')}</Text>
                     </View>
                     <View style={[styles.metricCard, { borderLeftColor: '#991B1B' }]}>
-                      <Text style={styles.metricLabel}>Critical Risk</Text>
+                      <Text style={styles.metricLabel}>{t('counselorDashboard.tabRiskCases', 'Critical Risk')}</Text>
                       <Text style={[styles.metricValue, { color: '#991B1B' }]}>{criticalCount}</Text>
-                      <Text style={styles.metricNote}>Requires prompt attention</Text>
+                      <Text style={styles.metricNote}>{t('common.actions', 'Requires prompt attention')}</Text>
                     </View>
                     <View style={[styles.metricCard, { borderLeftColor: '#C2410C' }]}>
-                      <Text style={styles.metricLabel}>High Stress</Text>
+                      <Text style={styles.metricLabel}>{t('dashboard.stressLevelModerate', 'High Stress')}</Text>
                       <Text style={[styles.metricValue, { color: '#C2410C' }]}>{highRiskCount}</Text>
-                      <Text style={styles.metricNote}>Elevated risk patterns</Text>
+                      <Text style={styles.metricNote}>{t('dashboard.smartInsights', 'Elevated risk patterns')}</Text>
                     </View>
                     <View style={[styles.metricCard, { borderLeftColor: '#6366F1' }]}>
-                      <Text style={styles.metricLabel}>Today’s Sessions</Text>
+                      <Text style={styles.metricLabel}>{t('counselorDashboard.tabSessions', 'Today’s Sessions')}</Text>
                       <Text style={styles.metricValue}>{todaySessions}</Text>
-                      <Text style={styles.metricNote}>Scheduled interventions</Text>
+                      <Text style={styles.metricNote}>{t('counselorDashboard.tabAppointments', 'Scheduled interventions')}</Text>
                     </View>
                   </View>
 
@@ -1404,7 +1527,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                     <View style={styles.alertsContainer}>
                       <View style={styles.alertQueueHeader}>
                         <Text style={styles.alertQueueTitle}>🚨 Priority Clinical Alerts ({activeAlerts.filter(a => a.status !== 'Resolved').length} Unresolved)</Text>
-                        <Text style={styles.alertQueueSub}>Generated automatically by AI assessment engine</Text>
+                        <Text style={styles.alertQueueSub}>{t('counselorDashboard.generatedAi', 'Generated automatically by AI assessment engine')}</Text>
                       </View>
 
                       {activeAlerts.map(alert => {
@@ -1425,7 +1548,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                             </View>
 
                             <View style={styles.factorsBox}>
-                              <Text style={styles.factorsHeading}>Contributing Stress Factors:</Text>
+                              <Text style={styles.factorsHeading}>{t('counselorDashboard.stressFactors', 'Contributing Stress Factors:')}</Text>
                               {(alert.contributing_factors || []).map((factor, i) => (
                                 <Text key={i} style={styles.factorBullet}>• {factor}</Text>
                               ))}
@@ -1476,9 +1599,9 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
                   {/* QUICK ACCESS CASENOTES SUMMARY */}
                   <View style={styles.cardBox}>
-                    <Text style={styles.cardBoxTitle}>Recent Counseling Sessions</Text>
+                    <Text style={styles.cardBoxTitle}>{t('counselorDashboard.recentSessions', 'Recent Counseling Sessions')}</Text>
                     {sessions.length === 0 ? (
-                      <Text style={styles.emptyInlineText}>No counseling sessions logged yet.</Text>
+                      <Text style={styles.emptyInlineText}>{t('counselorDashboard.noSessions', 'No counseling sessions logged yet.')}</Text>
                     ) : (
                       sessions.slice(0, 3).map(s => (
                         <View key={s.id} style={styles.sessionItem}>
@@ -1492,6 +1615,106 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                       ))
                     )}
                   </View>
+
+                  {/* M15 — LOGGED SAFETY & BULLYING INCIDENT REPORTS (COUNSELOR INBOX) */}
+                  <View style={[styles.cardBox, { borderLeftWidth: 4, borderLeftColor: '#DC2626' }]}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 18 }}>🛡️</Text>
+                        <Text style={styles.cardBoxTitle}>Safety & Bullying Incident Reports ({safetyReports.length})</Text>
+                      </View>
+                      <View style={{ backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#991B1B' }}>M15 Triage</Text>
+                      </View>
+                    </View>
+
+                    {safetyReports.length === 0 ? (
+                      <Text style={styles.emptyInlineText}>No safety or bullying incidents reported. All quiet.</Text>
+                    ) : (
+                      safetyReports.map(rep => {
+                        const isResolved = rep.status === 'Resolved';
+                        const isUnderReview = rep.status && rep.status.includes('Under Review');
+                        return (
+                          <View key={rep.id} style={{
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: 14,
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            padding: 14,
+                            marginBottom: 10,
+                            shadowColor: '#000',
+                            shadowOpacity: 0.03,
+                            shadowRadius: 6,
+                          }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <View style={{
+                                  backgroundColor: '#FEE2E2',
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3,
+                                  borderRadius: 6
+                                }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#B91C1C' }}>
+                                    {rep.incident_type || 'Safety Concern'}
+                                  </Text>
+                                </View>
+                                <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B' }}>
+                                  {rep.child_name || 'Student'}
+                                </Text>
+                                {rep.reported_by === 'child' && (
+                                  <Text style={{ fontSize: 10, fontWeight: '700', color: '#7C3AED', backgroundColor: '#F3E8FF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
+                                    Reported by Student
+                                  </Text>
+                                )}
+                              </View>
+                              <Text style={{ fontSize: 11, color: '#64748B' }}>
+                                {rep.incident_date || new Date(rep.created_at).toLocaleDateString()}
+                              </Text>
+                            </View>
+
+                            <Text style={{ fontSize: 13, color: '#334155', lineHeight: 18, marginBottom: 8 }}>
+                              {rep.description}
+                            </Text>
+
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 8 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: isResolved ? '#166534' : '#B45309' }}>
+                                Status: {rep.status || 'Under Review'}
+                              </Text>
+
+                              <View style={{ flexDirection: 'row', gap: 8 }}>
+                                {!isResolved && (
+                                  <TouchableOpacity
+                                    style={{
+                                      backgroundColor: '#16A34A',
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 5,
+                                      borderRadius: 6,
+                                    }}
+                                    onPress={() => handleUpdateReportStatus(rep.id, 'Resolved')}
+                                  >
+                                    <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Mark Resolved</Text>
+                                  </TouchableOpacity>
+                                )}
+                                {isResolved && (
+                                  <TouchableOpacity
+                                    style={{
+                                      backgroundColor: '#F1F5F9',
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 5,
+                                      borderRadius: 6,
+                                    }}
+                                    onPress={() => handleUpdateReportStatus(rep.id, 'Under Review')}
+                                  >
+                                    <Text style={{ color: '#475569', fontSize: 11, fontWeight: '700' }}>Re-open</Text>
+                                  </TouchableOpacity>
+                                )}
+                              </View>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
                 </View>
               )}
 
@@ -1500,8 +1723,8 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeader}>
                     <View>
-                      <Text style={styles.sectionTitle}>Assigned Children</Text>
-                      <Text style={styles.sectionSubtitle}>Confidential list of children under your direct clinical care</Text>
+                      <Text style={styles.sectionTitle}>{t('counselorDashboard.assignedChildrenTitle', 'Assigned Children')}</Text>
+                      <Text style={styles.sectionSubtitle}>{t('counselorDashboard.assignedChildrenSub', 'Confidential list of children under your direct clinical care')}</Text>
                     </View>
                   </View>
 
@@ -1530,7 +1753,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                   {filteredChildren.length === 0 ? (
                     <View style={styles.emptyStateContainer}>
                       <Text style={styles.emptyStateEmoji}>📋</Text>
-                      <Text style={styles.emptyStateTitle}>No assigned cases found</Text>
+                      <Text style={styles.emptyStateTitle}>{t('counselorDashboard.noAssignedCases', 'No assigned cases found')}</Text>
                       <Text style={styles.emptyStateSub}>Either no children match your search or none have been assigned to your counselor ID.</Text>
                     </View>
                   ) : (
@@ -1542,16 +1765,16 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                             <View style={styles.childMainCol}>
                               <View style={styles.childNameRow}>
                                 <Text style={styles.childListName}>{child.name}</Text>
-                                <Text style={styles.childListAge}>Age {child.age || '—'}</Text>
+                                {child.age ? <Text style={styles.childListAge}>Age {child.age}</Text> : null}
                                 <View style={[styles.riskPill, { backgroundColor: riskInfo.bg }]}>
                                   <Text style={[styles.riskPillText, { color: riskInfo.text }]}>{riskInfo.label}</Text>
                                 </View>
                               </View>
 
-                              <Text style={styles.clinicalNoteText}>{riskInfo.clinicalDesc}</Text>
+                              <Text style={styles.clinicalNoteText}>{child.latestAssessment?.diagnosis || riskInfo.clinicalDesc}</Text>
 
                               <View style={styles.childMetaRow}>
-                                <Text style={styles.metaLabel}>Latest Stress Score: <Text style={styles.metaBold}>{child.latestAssessment?.final_stress_score ? `${child.latestAssessment.final_stress_score}/100` : 'Not assessed'}</Text></Text>
+                                <Text style={styles.metaLabel}>Latest Stress Score: <Text style={styles.metaBold}>{child.latestAssessment?.final_stress_score !== null && child.latestAssessment?.final_stress_score !== undefined ? `${child.latestAssessment.final_stress_score}/100` : 'Not assessed'}</Text></Text>
                                 <Text style={styles.metaDivider}>•</Text>
                                 <Text style={styles.metaLabel}>Latest Mood: <Text style={styles.metaBold}>{child.latestMood?.mood || 'No check-in'}</Text></Text>
                               </View>
@@ -1580,7 +1803,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                                 style={styles.reportBtn}
                                 onPress={() => openReportModal(child)}
                               >
-                                <Text style={styles.reportBtnText}>Clinical Report</Text>
+                                <Text style={styles.reportBtnText}>{t('counselorDashboard.clinicalReport', 'Clinical Report')}</Text>
                               </TouchableOpacity>
                             </View>
                           </View>
@@ -1614,13 +1837,13 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                           <View style={styles.childMainCol}>
                             <View style={styles.childNameRow}>
                               <Text style={styles.childListName}>{child.name}</Text>
-                              <Text style={styles.childListAge}>Age {child.age || '—'}</Text>
+                              {child.age ? <Text style={styles.childListAge}>Age {child.age}</Text> : null}
                               <View style={[styles.riskPill, { backgroundColor: '#F3E8FF' }]}>
                                 <Text style={[styles.riskPillText, { color: '#7C3AED' }]}>Chat Channel</Text>
                               </View>
                             </View>
                             <Text style={styles.clinicalNoteText}>
-                              Child reported wellness score: {child.latestAssessment?.final_stress_score ? `${child.latestAssessment.final_stress_score}/100` : 'Pending'} • Latest mood: {child.latestMood?.mood || 'Normal'}
+                              Child reported wellness score: {child.latestAssessment?.final_stress_score !== null && child.latestAssessment?.final_stress_score !== undefined ? `${child.latestAssessment.final_stress_score}/100` : 'Pending'} • Latest mood: {child.latestMood?.mood || 'Not shared yet'}
                             </Text>
                           </View>
 
@@ -1650,15 +1873,15 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeader}>
                     <View>
-                      <Text style={styles.sectionTitle}>Elevated Risk Cases</Text>
-                      <Text style={styles.sectionSubtitle}>Children exhibiting persistent high or critical stress indicators</Text>
+                      <Text style={styles.sectionTitle}>{t('counselorDashboard.elevatedRisk', 'Elevated Risk Cases')}</Text>
+                      <Text style={styles.sectionSubtitle}>{t('counselorDashboard.elevatedRiskSub', 'Children exhibiting persistent high or critical stress indicators')}</Text>
                     </View>
                   </View>
 
                   {highRiskCases.length === 0 ? (
                     <View style={styles.emptyStateContainer}>
                       <Text style={styles.emptyStateEmoji}>✨</Text>
-                      <Text style={styles.emptyStateTitle}>No elevated risk cases currently</Text>
+                      <Text style={styles.emptyStateTitle}>{t('counselorDashboard.noElevatedRisk', 'No elevated risk cases currently')}</Text>
                       <Text style={styles.emptyStateSub}>All assigned children are maintaining stable or moderate wellbeing metrics.</Text>
                     </View>
                   ) : (
@@ -1669,9 +1892,9 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                           <View key={child.user_id} style={[styles.riskCard, { borderColor: riskInfo.border }]}>
                             <View style={styles.riskCardTop}>
                               <View>
-                                <Text style={styles.riskChildName}>{child.name} (Age {child.age})</Text>
+                                <Text style={styles.riskChildName}>{child.name}{child.age ? ` (Age ${child.age})` : ''}</Text>
                                 <Text style={styles.riskScoreHeadline}>
-                                  Stress Score: <Text style={{ color: riskInfo.text, fontWeight: '900' }}>{child.latestAssessment?.final_stress_score || 'N/A'}/100</Text>
+                                  Stress Score: <Text style={{ color: riskInfo.text, fontWeight: '900' }}>{child.latestAssessment?.final_stress_score !== null && child.latestAssessment?.final_stress_score !== undefined ? `${child.latestAssessment.final_stress_score}/100` : 'N/A'}</Text>
                                 </Text>
                               </View>
                               <View style={[styles.riskPill, { backgroundColor: riskInfo.bg }]}>
@@ -1680,7 +1903,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                             </View>
 
                             <View style={styles.clinicalAlertBox}>
-                              <Text style={styles.clinicalAlertTitle}>Clinical Evaluation:</Text>
+                              <Text style={styles.clinicalAlertTitle}>{t('counselorDashboard.clinicalEval', 'Clinical Evaluation:')}</Text>
                               <Text style={styles.clinicalAlertDesc}>{riskInfo.clinicalDesc}</Text>
                               {child.latestAssessment?.contributing_factors && child.latestAssessment.contributing_factors.length > 0 && (
                                 <View style={{ marginTop: 8 }}>
@@ -1700,13 +1923,13 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                                   setIsSessionModalVisible(true);
                                 }}
                               >
-                                <Text style={styles.scheduleBtnText}>Schedule Intervention</Text>
+                                <Text style={styles.scheduleBtnText}>{t('counselorDashboard.scheduleIntervention', 'Schedule Intervention')}</Text>
                               </TouchableOpacity>
                               <TouchableOpacity
                                 style={styles.viewDeepAnalyticsBtn}
                                 onPress={() => openChildCase(child)}
                               >
-                                <Text style={styles.viewDeepText}>Full Case File</Text>
+                                <Text style={styles.viewDeepText}>{t('counselorDashboard.fullCaseFile', 'Full Case File')}</Text>
                               </TouchableOpacity>
                             </View>
                           </View>
@@ -1834,7 +2057,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeader}>
                     <View>
-                      <Text style={styles.sectionTitle}>Appointment Management</Text>
+                      <Text style={styles.sectionTitle}>{t('counselorDashboard.appointmentsTitle', 'Appointment Management')}</Text>
                       <Text style={styles.sectionSubtitle}>Parent counseling requests and booked clinical consultations</Text>
                     </View>
                   </View>
@@ -1842,7 +2065,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                   {appointments.length === 0 ? (
                     <View style={styles.emptyStateContainer}>
                       <Text style={styles.emptyStateEmoji}>🗓️</Text>
-                      <Text style={styles.emptyStateTitle}>No appointment requests</Text>
+                      <Text style={styles.emptyStateTitle}>{t('counselorDashboard.noAppointments', 'No appointment requests')}</Text>
                       <Text style={styles.emptyStateSub}>When a parent requests a session for their child, it will appear here.</Text>
                     </View>
                   ) : (
@@ -1939,7 +2162,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                 <View style={styles.viewSection}>
                   <View style={styles.sectionHeader}>
                     <View>
-                      <Text style={styles.sectionTitle}>Personalized Recommendations</Text>
+                      <Text style={styles.sectionTitle}>{t('counselorDashboard.recommendationsTitle', 'Personalized Recommendations')}</Text>
                       <Text style={styles.sectionSubtitle}>Activities and routines prescribed directly to child's dashboard</Text>
                     </View>
                     <TouchableOpacity style={styles.primaryActionBtn} onPress={() => setIsRecModalVisible(true)}>
@@ -2307,7 +2530,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContainer}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalHeaderTitle}>Log Counseling Session</Text>
+              <Text style={styles.modalHeaderTitle}>{t('counselorDashboard.logSessionBtn', 'Log Counseling Session')}</Text>
               <TouchableOpacity onPress={() => setIsSessionModalVisible(false)}><Text style={styles.modalCloseText}>✕</Text></TouchableOpacity>
             </View>
 
@@ -2329,11 +2552,24 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.inputLabel}>📅 Date (YYYY-MM-DD)</Text>
-                  <TextInput
-                    style={styles.inputField}
-                    value={sessionForm.session_date}
-                    onChangeText={txt => setSessionForm(prev => ({ ...prev, session_date: txt }))}
+                  <Text style={styles.inputLabel}>📅 Session Date</Text>
+                  <TouchableOpacity
+                    style={[styles.inputField, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+                    onPress={() => setShowSessionDatePicker(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 13, color: sessionForm.session_date ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                      {sessionForm.session_date || 'Select Date'}
+                    </Text>
+                    <Text style={{ fontSize: 14 }}>📅</Text>
+                  </TouchableOpacity>
+
+                  <CalendarPicker
+                    visible={showSessionDatePicker}
+                    initialDate={sessionForm.session_date}
+                    title="Select Session Date"
+                    onSelect={(selected) => setSessionForm(prev => ({ ...prev, session_date: selected }))}
+                    onClose={() => setShowSessionDatePicker(false)}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -2445,12 +2681,25 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
               {sessionForm.follow_up_required && (
                 <>
-                  <Text style={styles.inputLabel}>📅 Next Session Date (YYYY-MM-DD)</Text>
-                  <TextInput
-                    style={styles.inputField}
-                    value={sessionForm.next_session_date}
-                    onChangeText={txt => setSessionForm(prev => ({ ...prev, next_session_date: txt }))}
-                    placeholder="e.g. 2026-09-24"
+                  <Text style={styles.inputLabel}>📅 Next Session Date</Text>
+                  <TouchableOpacity
+                    style={[styles.inputField, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
+                    onPress={() => setShowNextSessionDatePicker(true)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontSize: 13, color: sessionForm.next_session_date ? '#1E1B4B' : '#94A3B8', fontWeight: '700' }}>
+                      {sessionForm.next_session_date || 'Select Next Date (YYYY-MM-DD)'}
+                    </Text>
+                    <Text style={{ fontSize: 14 }}>📅</Text>
+                  </TouchableOpacity>
+
+                  <CalendarPicker
+                    visible={showNextSessionDatePicker}
+                    initialDate={sessionForm.next_session_date}
+                    minDate={new Date()}
+                    title="Select Next Session Date"
+                    onSelect={(selected) => setSessionForm(prev => ({ ...prev, next_session_date: selected }))}
+                    onClose={() => setShowNextSessionDatePicker(false)}
                   />
                 </>
               )}
@@ -2489,7 +2738,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContainer}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalHeaderTitle}>Prescribe Activity Recommendation</Text>
+              <Text style={styles.modalHeaderTitle}>{t('counselorDashboard.prescribeBtn', 'Prescribe Activity Recommendation')}</Text>
               <TouchableOpacity onPress={() => setIsRecModalVisible(false)}><Text style={styles.modalCloseText}>✕</Text></TouchableOpacity>
             </View>
 
@@ -2633,7 +2882,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                   onPress={handleSaveClinicalReport}
                   disabled={isReportSaving}
                 >
-                  <Text style={styles.primaryActionText}>{isReportSaving ? 'Saving Report...' : 'Save Clinical Report'}</Text>
+                  <Text style={styles.primaryActionText}>{isReportSaving ? t('common.saving', 'Saving Report...') : `${t('common.save', 'Save')} ${t('counselorDashboard.clinicalReport', 'Clinical Report')}`}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.secondaryActionBtn}
@@ -2650,7 +2899,10 @@ export const CounselorDashboardScreen = ({ navigation }) => {
       {/* NOTIFICATION CENTER MODAL (M10) */}
       <NotificationCenterModal
         visible={isNotificationModalVisible}
-        onClose={() => setIsNotificationModalVisible(false)}
+        onClose={() => {
+          setIsNotificationModalVisible(false);
+          fetchCounselorUnreadNotifs();
+        }}
         navigation={navigation}
         userRole="counselor"
       />
@@ -2749,7 +3001,7 @@ const styles = StyleSheet.create({
   resolveBtn: { backgroundColor: '#15803D', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8 },
   resolveBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
 
-  // Assigned Children List
+  // {t('counselorDashboard.assignedChildrenTitle', 'Assigned Children')} List
   filterBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 8 },
   searchInput: { flex: 1, minWidth: 200, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, paddingHorizontal: 14, height: 42, fontSize: 13 },
   filterPills: { flexDirection: 'row', gap: 8 },

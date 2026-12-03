@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -12,14 +12,17 @@ import {
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { supabase } from '../services/supabaseClient';
+import { getApiHost } from '../services/apiConfig';
 import { calculateStressAssessment } from '../services/stressEngine';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { PieChart } from '../components/charts/PieChart';
 import { AppIcon } from '../components/icons/AppIcon';
+import { LanguageDropdown } from '../components/LanguageDropdown';
 import {
   BASELINE_QUESTIONS,
   MOOD_BRANCH_PROFILES,
@@ -54,6 +57,7 @@ const CATEGORY_INFO = {
 // ============================================================
 
 export const QuestionnaireScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
 
@@ -74,6 +78,12 @@ export const QuestionnaireScreen = ({ navigation }) => {
   const [sharedParentSuccess, setSharedParentSuccess] = useState(false);
   const [sharedCounselorSuccess, setSharedCounselorSuccess] = useState(false);
   const [validationMessage, setValidationMessage] = useState('');
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [leaveModalVisible, setLeaveModalVisible] = useState(false);
+  const [pendingNavTarget, setPendingNavTarget] = useState(null);
+  const autoAdvanceTimer = useRef(null);
+  const handleNextRef = useRef(null);
+  const isTransitioningRef = useRef(false);
 
   // Active questions array based on phase
   const activeQuestions = useMemo(() => {
@@ -103,8 +113,12 @@ export const QuestionnaireScreen = ({ navigation }) => {
     });
   }, [baselineAnswers, targetedAnswers, detectedMood]);
 
-  // Select Answer for current question
+  // Select Answer for current question with auto-advance and double-tap protection
   const selectAnswer = (value) => {
+    // Guard against double taps while transition is pending
+    if (isTransitioningRef.current) return;
+    if (currentPhase !== 'BASELINE' && currentPhase !== 'TARGETED') return;
+
     if (currentPhase === 'TARGETED') {
       const updated = [...targetedAnswers];
       updated[currentQuestionIdx] = value;
@@ -115,10 +129,27 @@ export const QuestionnaireScreen = ({ navigation }) => {
       setBaselineAnswers(updated);
     }
     setValidationMessage('');
+
+    if (autoAdvanceTimer.current) {
+      clearTimeout(autoAdvanceTimer.current);
+    }
+
+    isTransitioningRef.current = true;
+    autoAdvanceTimer.current = setTimeout(() => {
+      autoAdvanceTimer.current = null;
+      handleNextRef.current?.();
+      isTransitioningRef.current = false;
+    }, 350);
   };
 
   // Handle Next in Phase 1 or Phase 2
   const handleNext = async () => {
+    if (autoAdvanceTimer.current) {
+      clearTimeout(autoAdvanceTimer.current);
+      autoAdvanceTimer.current = null;
+    }
+    isTransitioningRef.current = false;
+
     if (selectedAnswer === null) {
       setValidationMessage('Please select an option before proceeding.');
       Alert.alert('Answer Required', 'Please select an option before proceeding.');
@@ -147,12 +178,106 @@ export const QuestionnaireScreen = ({ navigation }) => {
     }
   };
 
+  useEffect(() => {
+    handleNextRef.current = handleNext;
+  }, [handleNext]);
+
+  useEffect(() => {
+    isTransitioningRef.current = false;
+  }, [currentQuestionIdx, currentPhase]);
+
+  useEffect(() => () => {
+    if (autoAdvanceTimer.current) {
+      clearTimeout(autoAdvanceTimer.current);
+      autoAdvanceTimer.current = null;
+    }
+    isTransitioningRef.current = false;
+  }, []);
+
   // Handle Previous
   const handlePrevious = () => {
+    if (autoAdvanceTimer.current) {
+      clearTimeout(autoAdvanceTimer.current);
+      autoAdvanceTimer.current = null;
+    }
+    isTransitioningRef.current = false;
     if (currentQuestionIdx > 0) {
       setCurrentQuestionIdx(currentQuestionIdx - 1);
     }
   };
+
+  // Leave Check-in confirmation with progress preservation
+  const handleLeaveCheckIn = () => {
+    setPendingNavTarget({ route: 'ChildDashboard' });
+    setLeaveModalVisible(true);
+  };
+
+  const handleSidebarTabPress = (item) => {
+    if (currentPhase === 'RESULT') return false;
+    setPendingNavTarget(item);
+    setLeaveModalVisible(true);
+    return true; // Intercept tab press to confirm leaving
+  };
+
+  const confirmLeaveAndNavigate = async () => {
+    setLeaveModalVisible(false);
+    try {
+      await AsyncStorage.setItem('@alphacare_saved_questionnaire_progress', JSON.stringify({
+        baselineAnswers,
+        targetedAnswers,
+        currentPhase,
+        currentQuestionIdx,
+        savedAt: new Date().toISOString()
+      }));
+    } catch (e) { }
+
+    if (pendingNavTarget) {
+      if (pendingNavTarget.route === 'ChildDashboard' || pendingNavTarget.key === 'home') {
+        navigation.navigate('ChildDashboard');
+      } else if (pendingNavTarget.route) {
+        navigation.navigate(pendingNavTarget.route);
+      } else if (pendingNavTarget.action) {
+        navigation.navigate('ChildDashboard', { openAction: pendingNavTarget.action });
+      }
+    } else {
+      navigation.navigate('ChildDashboard');
+    }
+  };
+
+  const renderLeaveConfirmModal = () => (
+    <Modal
+      visible={leaveModalVisible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setLeaveModalVisible(false)}
+    >
+      <View style={styles.confirmModalOverlay}>
+        <View style={styles.confirmModalBox}>
+          <Text style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>⏸️</Text>
+          <Text style={styles.confirmModalTitle}>{t('questionnaire.leaveTitle', 'Leave check-in?')}</Text>
+          <Text style={styles.confirmModalMsg}>
+            {t('questionnaire.leaveMessage', 'Your answers so far will be saved.')}
+          </Text>
+          <View style={styles.confirmModalActions}>
+            <TouchableOpacity
+              style={styles.confirmStayBtn}
+              onPress={() => setLeaveModalVisible(false)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.confirmStayText}>{t('questionnaire.stay', 'Stay')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.confirmLeaveBtn}
+              onPress={confirmLeaveAndNavigate}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.confirmLeaveText}>{t('questionnaire.leave', 'Leave')}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
 
   // Transition from Interlude to Phase 2 Targeted Questions
   const startTargetedPhase = () => {
@@ -226,6 +351,10 @@ export const QuestionnaireScreen = ({ navigation }) => {
 
   // Restart Assessment
   const startAgain = () => {
+    if (autoAdvanceTimer.current) {
+      clearTimeout(autoAdvanceTimer.current);
+      autoAdvanceTimer.current = null;
+    }
     setBaselineAnswers(Array(BASELINE_QUESTIONS.length).fill(null));
     setTargetedAnswers(Array(10).fill(null));
     setDetectedMood(null);
@@ -244,15 +373,28 @@ export const QuestionnaireScreen = ({ navigation }) => {
   const fetchApprovedCounselors = async () => {
     setIsLoadingCounselors(true);
     try {
-      // 1. Fetch from Supabase counselor_profiles
+      // 1. Fetch approved counselors from backend API & Supabase counselor_profiles
       let allApps = [];
+      try {
+        const beRes = await fetch(`${getApiHost()}/api/counselors/approved`).catch(() => null);
+        if (beRes && beRes.ok) {
+          const beData = await beRes.json().catch(() => null);
+          if (Array.isArray(beData?.counselors)) {
+            allApps = [...beData.counselors];
+          }
+        }
+      } catch (beErr) { }
+
       try {
         const { data } = await supabase
           .from('counselor_profiles')
           .select('*')
           .order('created_at', { ascending: false });
-        if (data && data.length > 0) allApps = [...data];
-      } catch (dbErr) {}
+        if (data && data.length > 0) {
+          const existingIds = new Set(allApps.map(a => a.user_id));
+          allApps = [...allApps, ...data.filter(d => !existingIds.has(d.user_id))];
+        }
+      } catch (dbErr) { }
 
       // 2. Fetch from AsyncStorage / window.localStorage @alphacare_counselor_applications
       try {
@@ -266,7 +408,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
           const existingIds = new Set(allApps.map(a => a.user_id));
           allApps = [...allApps, ...localApps.filter(a => !existingIds.has(a.user_id))];
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // 3. Check approved list from @alphacare_approved_counselors
       let localApproved = [];
@@ -278,18 +420,9 @@ export const QuestionnaireScreen = ({ navigation }) => {
           parsed = browserStored ? JSON.parse(browserStored) : [];
         }
         if (Array.isArray(parsed)) localApproved = parsed;
-      } catch (e) {}
+      } catch (e) { }
 
       const counselorMap = new Map();
-      // Default certified specialist
-      counselorMap.set('counselor_komal', {
-        user_id: 'counselor_komal',
-        full_name: 'Dr. Komal (Counselor)',
-        qualification: 'M.Sc Clinical Psychology',
-        specialization: 'Youth Anxiety, Stress & Emotional Health',
-        experience: '5+ years',
-        application_status: 'approved'
-      });
 
       allApps.forEach(c => {
         const key = c.user_id || c.email?.toLowerCase();
@@ -317,16 +450,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
       setApprovedCounselors(Array.from(counselorMap.values()));
     } catch (err) {
       console.log('Error fetching approved counselors:', err);
-      setApprovedCounselors([
-        {
-          user_id: 'counselor_komal',
-          full_name: 'Dr. Komal (Counselor)',
-          qualification: 'M.Sc Clinical Psychology',
-          specialization: 'Youth Anxiety, Stress & Emotional Health',
-          experience: '5+ years',
-          application_status: 'approved'
-        }
-      ]);
+      setApprovedCounselors([]);
     } finally {
       setIsLoadingCounselors(false);
     }
@@ -344,11 +468,49 @@ export const QuestionnaireScreen = ({ navigation }) => {
   const handleShareWithParent = async () => {
     setIsSharing(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const childDisplayName = user?.user_metadata?.name || user?.user_metadata?.username || 'Student';
+      let localToken = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+      if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        localToken = window.localStorage.getItem('@alphacare_auth_token_child');
+      }
+      if (!localToken) {
+        localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+        if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          localToken = window.localStorage.getItem('@alphacare_auth_token');
+        }
+      }
+
+      let tokenPayload = null;
+      if (localToken) {
+        try {
+          const parts = String(localToken).split('.');
+          if (parts.length === 3 && typeof atob === 'function') {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            tokenPayload = JSON.parse(decodeURIComponent(escape(atob(b64))));
+          }
+        } catch (e) { }
+      }
+
+      let sbUser = null;
+      if (!localToken) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          sbUser = data?.user || null;
+        } catch (e) { }
+      }
+
+      const childUserId = tokenPayload?.sub || sbUser?.id || 'demo_id';
+      const childDisplayName =
+        (await AsyncStorage.getItem('@alphacare_child_name').catch(() => null)) ||
+        (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage ? window.localStorage.getItem('@alphacare_child_name') : null) ||
+        (await AsyncStorage.getItem('@alphacare_active_user_name').catch(() => null)) ||
+        tokenPayload?.name ||
+        sbUser?.user_metadata?.name ||
+        sbUser?.user_metadata?.username ||
+        'Student';
 
       const parentSharePayload = {
-        childId: user?.id || 'demo_id',
+        childId: childUserId,
+        childEmail: tokenPayload?.email || sbUser?.email || '',
         childName: childDisplayName,
         riskLevel: clinicalReport.final_risk_level,
         score: clinicalReport.normalized_score,
@@ -360,12 +522,36 @@ export const QuestionnaireScreen = ({ navigation }) => {
         timestamp: new Date().toISOString()
       };
 
-      await AsyncStorage.setItem(`@alphacare_parent_report_${user?.id || 'demo'}`, JSON.stringify(parentSharePayload));
+      const serialized = JSON.stringify(parentSharePayload);
+      await AsyncStorage.setItem(`@alphacare_parent_report_${childUserId}`, serialized);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(`@alphacare_parent_report_${childUserId}`, serialized);
+      }
+
+      const authToken = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+      if (authToken) {
+        const res = await fetch(`${getApiHost()}/api/parent-shared-reports`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${authToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(parentSharePayload)
+        });
+        const resJson = await res.json().catch(() => null);
+        if (!res.ok || !resJson?.success) {
+          if (resJson?.code === 'NO_LINKED_PARENT') {
+            notifyUser('No Linked Parent Found', resJson.error || 'Ask your parent to link your account in the Parent Portal first.');
+            return;
+          }
+          throw new Error(resJson?.error || 'Could not share with linked parent.');
+        }
+      }
+
       setSharedParentSuccess(true);
-      notifyUser('Shared with Parent 💜', `Your comprehensive wellness report has been shared to the parent dashboard.`);
+      notifyUser('Shared with Linked Parent 💜', 'Your wellness report has been securely shared with your linked parent and added to their dashboard.');
     } catch (err) {
-      setSharedParentSuccess(true);
-      notifyUser('Shared 💜', 'Your wellness result has been shared with your family.');
+      notifyUser('Share Failed', err?.message || 'Unable to share report with parent right now.');
     } finally {
       setIsSharing(false);
     }
@@ -389,9 +575,38 @@ export const QuestionnaireScreen = ({ navigation }) => {
     };
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const childUserId = user ? user.id : 'demo_student_id';
-      let childDisplayName = user?.user_metadata?.name || user?.user_metadata?.username || user?.user_metadata?.full_name;
+      let localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+      if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        localToken = window.localStorage.getItem('@alphacare_auth_token');
+      }
+
+      let tokenPayload = null;
+      if (localToken) {
+        try {
+          const parts = String(localToken).split('.');
+          if (parts.length === 3 && typeof atob === 'function') {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            tokenPayload = JSON.parse(decodeURIComponent(escape(atob(b64))));
+          }
+        } catch (e) { }
+      }
+
+      let user = null;
+      if (!localToken) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          user = data?.user;
+        } catch (e) { }
+      }
+
+      const childUserId = tokenPayload?.sub || user?.id || 'demo_student_id';
+      let childDisplayName =
+        (await AsyncStorage.getItem('@alphacare_active_user_name').catch(() => null)) ||
+        (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage ? window.localStorage.getItem('@alphacare_active_user_name') : null) ||
+        tokenPayload?.name ||
+        user?.user_metadata?.name ||
+        user?.user_metadata?.username ||
+        user?.user_metadata?.full_name;
 
       if (!childDisplayName || childDisplayName === 'Student' || childDisplayName === 'Child') {
         try {
@@ -402,7 +617,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
               childDisplayName = list[list.length - 1].name;
             }
           }
-        } catch (e) {}
+        } catch (e) { }
       }
 
       if ((!childDisplayName || childDisplayName === 'Student' || childDisplayName === 'Child') && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -422,16 +637,23 @@ export const QuestionnaireScreen = ({ navigation }) => {
               if (childAcc?.name) childDisplayName = childAcc.name;
             }
           }
-        } catch (we) {}
+        } catch (we) { }
       }
 
       if (!childDisplayName || childDisplayName === 'Student' || childDisplayName === 'Child') {
-        childDisplayName = user?.email?.split('@')[0] || 'Devi';
+        childDisplayName = tokenPayload?.email?.split('@')[0] || user?.email?.split('@')[0] || 'Student';
       }
+
+      const insightTips = [
+        ...(Array.isArray(clinicalReport.action_plan) ? clinicalReport.action_plan : []),
+        ...(Array.isArray(clinicalReport.root_triggers) ? clinicalReport.root_triggers : [])
+      ].filter(Boolean).slice(0, 3);
 
       const reportData = {
         level: clinicalReport.final_risk_level,
         score: clinicalReport.normalized_score,
+        description: clinicalReport.situation_diagnosis || 'Wellness check-in report shared with counselor.',
+        tips: insightTips.length > 0 ? insightTips : ['Routine check-in completed', 'Counselor review requested'],
         dominantMood: clinicalReport.dominant_mood?.title,
         situationDiagnosis: clinicalReport.situation_diagnosis,
         rootTriggers: clinicalReport.root_triggers,
@@ -447,17 +669,81 @@ export const QuestionnaireScreen = ({ navigation }) => {
         childName: childDisplayName,
         riskLevel: clinicalReport.final_risk_level,
         score: clinicalReport.normalized_score,
-        reportData
+        reportData,
+        timestamp: reportData.sharedAt
       };
 
-      // Try saving to storage (non-blocking for navigation)
+      const counselorObj = {
+        id: counselor.user_id,
+        name: counselor.full_name,
+        qualification: counselor.qualification || 'Certified Clinical Counselor',
+        experience: counselor.experience || 'Licensed Practitioner',
+        specialization: counselor.specialization || 'Child & Adolescent Emotional Wellbeing'
+      };
+
+      const reportChatMsg = {
+        id: `report_share_${counselor.user_id}_${childUserId}_${Date.now()}`,
+        counselor_id: counselor.user_id,
+        child_id: childUserId,
+        sender_id: childUserId,
+        sender_role: 'child',
+        message_type: 'report_share',
+        message: `📊 Shared Wellness Report (${clinicalReport.final_risk_level}, Score: ${clinicalReport.normalized_score}/60)`,
+        reportData,
+        metadata: { reportData },
+        created_at: reportData.sharedAt
+      };
+
+      // Persist linked counselor, local shared report & pair-scoped chat card
       try {
+        await AsyncStorage.setItem(`@alphacare_linked_counselor_${childUserId}`, JSON.stringify(counselorObj));
+        await AsyncStorage.setItem('@alphacare_linked_counselor', JSON.stringify(counselorObj));
         await AsyncStorage.setItem('@alphacare_last_shared_report', JSON.stringify(sharedReportPayload));
+
+        const pairKey = `@chat_${counselor.user_id}_${childUserId}`;
+        let existingPairStr = await AsyncStorage.getItem(pairKey);
+        if (!existingPairStr && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          existingPairStr = window.localStorage.getItem(pairKey);
+        }
+        const existingPairMsgs = existingPairStr ? JSON.parse(existingPairStr) : [];
+        const updatedPairMsgs = Array.isArray(existingPairMsgs) ? [...existingPairMsgs, reportChatMsg] : [reportChatMsg];
+        const updatedPairStr = JSON.stringify(updatedPairMsgs);
+        await AsyncStorage.setItem(pairKey, updatedPairStr);
+
         if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(`@alphacare_linked_counselor_${childUserId}`, JSON.stringify(counselorObj));
+          window.localStorage.setItem('@alphacare_linked_counselor', JSON.stringify(counselorObj));
           window.localStorage.setItem('@alphacare_last_shared_report', JSON.stringify(sharedReportPayload));
+          window.localStorage.setItem(pairKey, updatedPairStr);
         }
       } catch (storageErr) {
         console.log('Report storage note:', storageErr);
+      }
+
+      // Sync shared report & report chat card to backend so selected Counselor receives it across tabs/devices
+      try {
+        const authToken = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+        if (authToken) {
+          const apiHost = getApiHost();
+          await fetch(`${apiHost}/api/shared-reports`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${authToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(sharedReportPayload)
+          });
+          await fetch(`${apiHost}/api/counselor-chat/messages`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${authToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(reportChatMsg)
+          });
+        }
+      } catch (apiErr) {
+        console.log('Backend share report sync note:', apiErr?.message || apiErr);
       }
 
       navParams.childId = childUserId;
@@ -490,40 +776,86 @@ export const QuestionnaireScreen = ({ navigation }) => {
   if (currentPhase === 'INTERLUDE' && detectedMood) {
     return (
       <View style={styles.appContainer}>
-        {isDesktop && <ChildSidebar activeTab="Wellness Check-in" navigation={navigation} />}
+        {/* Toggleable Collapsible ChildSidebar */}
+        <ChildSidebar
+          activeTab="Questionnaire"
+          screenKey="questionnaire"
+          initialCollapsed={true}
+          navigation={navigation}
+          onTabPress={handleSidebarTabPress}
+          isMobileDrawerOpen={isMobileDrawerOpen}
+          onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+        />
         <View style={styles.mainArea}>
           <LinearGradient colors={['#F7F2FF', '#FFF8F1', '#ECFBF7']} style={styles.safeArea}>
+            <View style={[styles.focusTopBar, !isDesktop && styles.focusTopBarMobile]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: isDesktop ? 10 : 6 }}>
+                {!isDesktop && (
+                  <TouchableOpacity
+                    style={styles.hamburgerBtn}
+                    onPress={() => setIsMobileDrawerOpen(true)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={{ fontSize: 18, color: '#475569' }}>☰</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.backToDashboardBtn, !isDesktop && styles.backToDashboardBtnMobile]}
+                  onPress={handleLeaveCheckIn}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.backToDashboardText} numberOfLines={1}>
+                    ← {isDesktop ? t('common.backToDashboard', 'Back to Dashboard') : t('questionnaire.back', 'Back')}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View style={[styles.topBarCenter, !isDesktop && styles.topBarCenterMobile]}>
+                <Text style={[styles.topBarCounterText, !isDesktop && styles.topBarCounterTextMobile]} numberOfLines={1}>
+                  Stage 1 ✨
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
+                <LanguageDropdown variant="compact" />
+              </View>
+            </View>
             <ScrollView contentContainerStyle={styles.interludeContainer}>
               <View style={styles.interludeCard}>
                 <View style={styles.interludeBadge}>
-                  <Text style={styles.interludeBadgeText}>✨ STAGE 1 COMPLETED</Text>
+                  <Text style={styles.interludeBadgeText}>✨ {t('questionnaire.stage1Badge', 'STAGE 1: QUICK SCREENER')}</Text>
                 </View>
 
-                <Text style={styles.interludeTitle}>Mood & Stress Pattern Detected</Text>
+                <Text style={styles.interludeTitle}>{t('questionnaire.interludeTitle', 'Mood & Stress Pattern Detected')}</Text>
                 <Text style={styles.interludeSub}>
-                  Thank you for completing your 20 baseline questions! AlphaCare analyzed your responses:
+                  {t('questionnaire.interludeSub', 'Thank you for completing your 20 baseline questions! AlphaCare analyzed your responses:')}
                 </Text>
 
                 <View style={[styles.moodHeroBox, { backgroundColor: detectedMood.badgeBg, borderColor: detectedMood.badgeColor }]}>
                   <Text style={styles.moodHeroEmoji}>{detectedMood.emoji}</Text>
-                  <Text style={[styles.moodHeroTitle, { color: detectedMood.badgeColor }]}>{detectedMood.title}</Text>
-                  <Text style={styles.moodHeroSummary}>{detectedMood.shortSummary}</Text>
+                  <Text style={[styles.moodHeroTitle, { color: detectedMood.badgeColor }]}>
+                    {t(`questionnaire.profile_${detectedMood.key?.toLowerCase()}_title`, detectedMood.title)}
+                  </Text>
+                  <Text style={styles.moodHeroSummary}>
+                    {t(`questionnaire.profile_${detectedMood.key?.toLowerCase()}_summary`, detectedMood.shortSummary)}
+                  </Text>
                 </View>
 
                 <View style={styles.interludeTextBox}>
-                  <Text style={styles.interludeTextContent}>{detectedMood.interludeText}</Text>
+                  <Text style={styles.interludeTextContent}>
+                    {t(`questionnaire.profile_${detectedMood.key?.toLowerCase()}_interlude`, detectedMood.interludeText)}
+                  </Text>
                   <Text style={[styles.interludeTextContent, { marginTop: 10, fontWeight: '700', color: '#4338CA' }]}>
-                    To provide 100% accurate results of what is going on with you, we prepared 10 tailored follow-up questions.
+                    {t('questionnaire.interludeNotice', 'To provide 100% accurate results of what is going on with you, we prepared 10 tailored follow-up questions.')}
                   </Text>
                 </View>
 
                 <TouchableOpacity style={styles.interludeActionBtn} onPress={startTargetedPhase} activeOpacity={0.85}>
                   <Text style={styles.interludeActionBtnText}>
-                    Continue to Tailored Deep-Dive (10 Questions) →
+                    {t('questionnaire.interludeContinue', 'Continue to Tailored Deep-Dive (10 Questions) →')}
                   </Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
+            {renderLeaveConfirmModal()}
           </LinearGradient>
         </View>
       </View>
@@ -535,101 +867,145 @@ export const QuestionnaireScreen = ({ navigation }) => {
   // VIEW: BASELINE & TARGETED QUESTION SCREEN
   // ===========================================================
   if (currentPhase === 'BASELINE' || currentPhase === 'TARGETED') {
-  const totalCount = activeQuestions.length;
-  const currentQ = activeQuestions[currentQuestionIdx] || { question: '', section: '' };
-  const progress = totalCount > 0 ? ((currentQuestionIdx + 1) / totalCount) : 0;
-  const phaseLabel = currentPhase === 'TARGETED' ? 'Deep Dive' : 'Wellness Check-in';
-  const phaseColor = currentPhase === 'TARGETED' ? '#7C3AED' : '#4F46E5';
+    const totalCount = activeQuestions.length;
+    const currentQ = activeQuestions[currentQuestionIdx] || { question: '', section: '' };
+    const progress = totalCount > 0 ? ((currentQuestionIdx + 1) / totalCount) : 0;
+    const phaseLabel = currentPhase === 'TARGETED' ? 'Deep Dive' : 'Wellness Check-in';
+    const phaseColor = currentPhase === 'TARGETED' ? '#7C3AED' : '#4F46E5';
 
-  return (
-    <View style={styles.appContainer}>
-      {isDesktop && <ChildSidebar activeTab="Wellness Check-in" navigation={navigation} />}
-      <View style={styles.mainArea}>
-        <LinearGradient colors={['#F8FAFC', '#F1F5F9', '#F8FAFC']} style={styles.safeArea}>
-          <ScrollView contentContainerStyle={styles.questionScroll} keyboardShouldPersistTaps="handled">
-
-            {/* PHASE BADGE + COUNTER */}
-            <View style={styles.phaseRow}>
-              <View style={[styles.phaseBadge, { backgroundColor: phaseColor + '18' }]}>
-                <Text style={[styles.phaseBadgeText, { color: phaseColor }]}>{phaseLabel}</Text>
+    return (
+      <View style={styles.appContainer}>
+        {/* Toggleable Collapsible ChildSidebar */}
+        <ChildSidebar
+          activeTab="Questionnaire"
+          screenKey="questionnaire"
+          initialCollapsed={true}
+          navigation={navigation}
+          onTabPress={handleSidebarTabPress}
+          isMobileDrawerOpen={isMobileDrawerOpen}
+          onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+        />
+        <View style={styles.mainArea}>
+          <LinearGradient colors={['#F8FAFC', '#F1F5F9', '#F8FAFC']} style={styles.safeArea}>
+            {/* FOCUS MODE TOP BAR */}
+            <View style={[styles.focusTopBar, !isDesktop && styles.focusTopBarMobile]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: isDesktop ? 10 : 6 }}>
+                {!isDesktop && (
+                  <TouchableOpacity
+                    style={styles.hamburgerBtn}
+                    onPress={() => setIsMobileDrawerOpen(true)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={{ fontSize: 18, color: '#475569' }}>☰</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.backToDashboardBtn, !isDesktop && styles.backToDashboardBtnMobile]}
+                  onPress={handleLeaveCheckIn}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.backToDashboardText} numberOfLines={1}>
+                    ← {isDesktop ? t('common.backToDashboard', 'Back to Dashboard') : t('questionnaire.back', 'Back')}
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <Text style={styles.counterText}>{currentQuestionIdx + 1} / {totalCount}</Text>
+              <View style={[styles.topBarCenter, !isDesktop && styles.topBarCenterMobile]}>
+                <Text style={[styles.topBarCounterText, !isDesktop && styles.topBarCounterTextMobile]} numberOfLines={1}>
+                  {t('questionnaire.questionCount', { current: currentQuestionIdx + 1, total: totalCount })}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
+                <LanguageDropdown variant="compact" />
+              </View>
             </View>
 
             {/* PROGRESS BAR */}
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${Math.round(progress * 100)}%`, backgroundColor: phaseColor }]} />
+            <View style={styles.topProgressBarTrack}>
+              <View style={[styles.topProgressBarFill, { width: `${Math.round(progress * 100)}%`, backgroundColor: phaseColor }]} />
             </View>
 
-            {/* QUESTION CARD */}
-            <View style={styles.questionCard}>
-              {currentQ.section ? (
-                <View style={[styles.categoryChip, { backgroundColor: phaseColor + '15' }]}>
-                  <Text style={[styles.categoryChipText, { color: phaseColor }]}>{currentQ.section}</Text>
+            <ScrollView contentContainerStyle={styles.questionScroll} keyboardShouldPersistTaps="handled">
+
+              {/* PHASE BADGE */}
+              <View style={styles.phaseRow}>
+                <View style={[styles.phaseBadge, { backgroundColor: phaseColor + '18' }]}>
+                  <Text style={[styles.phaseBadgeText, { color: phaseColor }]}>{phaseLabel}</Text>
                 </View>
-              ) : null}
-              <Text style={styles.questionText}>{currentQ.question}</Text>
-            </View>
+                <Text style={styles.counterText}>{currentQuestionIdx + 1} / {totalCount}</Text>
+              </View>
 
-            {/* ANSWER OPTIONS */}
-            <View style={styles.optionsContainer}>
-              {OPTIONS.map((opt) => {
-                const isSelected = selectedAnswer === opt.value;
-                return (
-                  <TouchableOpacity
-                    key={opt.value}
-                    style={[styles.optionBtn, isSelected && styles.optionBtnSelected]}
-                    onPress={() => selectAnswer(opt.value)}
-                    activeOpacity={0.8}
-                  >
-                    <View style={[styles.optionDot, isSelected && styles.optionDotSelected]} />
-                    <Text style={[styles.optionLabel, isSelected && styles.optionLabelSelected]}>
-                      {opt.label}
+              {/* QUESTION CARD */}
+              <View style={styles.questionCard}>
+                {currentQ.section ? (
+                  <View style={[styles.categoryChip, { backgroundColor: phaseColor + '15' }]}>
+                    <Text style={[styles.categoryChipText, { color: phaseColor }]}>
+                      {t(`questionnaire.cat_${currentQ.category || 'targeted'}`, currentQ.section)}
                     </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+                  </View>
+                ) : null}
+                <Text style={styles.questionText}>
+                  {currentPhase === 'BASELINE'
+                    ? t(`questionnaire.q${currentQ.id}`, currentQ.question)
+                    : t(`questionnaire.t_${detectedMood?.key?.toLowerCase()}_${String(currentQ.id).toLowerCase()}`, currentQ.question)}
+                </Text>
+              </View>
 
-            {/* VALIDATION MESSAGE */}
-            {validationMessage ? (
-              <Text style={styles.validationMsg}>{validationMessage}</Text>
-            ) : null}
+              {/* ANSWER OPTIONS (Auto-advances after 350ms, no Next button needed) */}
+              <View style={styles.optionsContainer}>
+                {[
+                  { label: t('questionnaire.optNever', 'Never'), value: 0 },
+                  { label: t('questionnaire.optSometimes', 'Sometimes'), value: 1 },
+                  { label: t('questionnaire.optOften', 'Often'), value: 2 },
+                  { label: t('questionnaire.optAlmostAlways', 'Almost Always'), value: 3 },
+                ].map((opt) => {
+                  const isSelected = selectedAnswer === opt.value;
+                  return (
+                    <TouchableOpacity
+                      key={opt.value}
+                      style={[styles.optionBtn, isSelected && styles.optionBtnSelected]}
+                      onPress={() => selectAnswer(opt.value)}
+                      activeOpacity={0.8}
+                    >
+                      <View style={[styles.optionDot, isSelected && styles.optionDotSelected]} />
+                      <Text style={[styles.optionLabel, isSelected && styles.optionLabelSelected]}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
 
-            {/* NAV BUTTONS */}
-            <View style={styles.navRow}>
-              <TouchableOpacity
-                style={[styles.backBtn, currentQuestionIdx === 0 && styles.backBtnDisabled]}
-                onPress={handlePrevious}
-                disabled={currentQuestionIdx === 0}
-                activeOpacity={0.75}
-              >
-                <Text style={styles.backBtnText}>← Back</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.nextBtn, { backgroundColor: phaseColor }]}
-                onPress={handleNext}
-                disabled={isSubmitting}
-                activeOpacity={0.85}
-              >
-                {isSubmitting ? (
-                  <ActivityIndicator color="#FFF" size="small" />
-                ) : (
-                  <Text style={styles.nextBtnText}>
-                    {currentQuestionIdx === totalCount - 1
-                      ? currentPhase === 'TARGETED' ? 'Finish ✓' : 'Next →'
-                      : 'Next →'}
+              {/* SUBMITTING OR VALIDATION MESSAGE */}
+              {isSubmitting ? (
+                <View style={{ alignItems: 'center', marginVertical: 12 }}>
+                  <ActivityIndicator size="small" color={phaseColor} />
+                  <Text style={{ marginTop: 6, fontSize: 13, color: phaseColor, fontWeight: '700' }}>
+                    {t('questionnaire.saving', 'Saving your responses...')}
                   </Text>
-                )}
-              </TouchableOpacity>
-            </View>
+                </View>
+              ) : validationMessage ? (
+                <Text style={styles.validationMsg}>{validationMessage}</Text>
+              ) : null}
 
-          </ScrollView>
-        </LinearGradient>
+              {/* NAV BUTTONS: Previous question only, Next button completely removed */}
+              <View style={styles.navRow}>
+                {currentQuestionIdx > 0 ? (
+                  <TouchableOpacity
+                    style={styles.backBtn}
+                    onPress={handlePrevious}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={styles.backBtnText}>← {t('questionnaire.back', 'Back')}</Text>
+                  </TouchableOpacity>
+                ) : <View />}
+              </View>
+
+            </ScrollView>
+            {renderLeaveConfirmModal()}
+          </LinearGradient>
+        </View>
       </View>
-    </View>
-  );
+    );
   } // end BASELINE/TARGETED
 
 
@@ -645,8 +1021,10 @@ export const QuestionnaireScreen = ({ navigation }) => {
     const rawPieData = Object.entries(clinicalReport.category_breakdown || {}).map(([category, data]) => {
       const percentage = data.maxScore > 0 ? (data.score / data.maxScore) * 100 : 0;
       const info = CATEGORY_INFO[category] || { icon: '🌱', shortName: category, color: '#8B5CF6' };
+      const catKey = 'cat_' + String(category || 'targeted').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const localizedLabel = t(`questionnaire.${catKey}`, info.shortName);
       return {
-        label: info.shortName,
+        label: localizedLabel,
         value: Math.round(percentage),
         color: info.color || '#8B5CF6',
         rawPercentage: Math.round(percentage),
@@ -657,15 +1035,58 @@ export const QuestionnaireScreen = ({ navigation }) => {
 
     return (
       <View style={styles.appContainer}>
-        {isDesktop && <ChildSidebar activeTab="Wellness Check-in" navigation={navigation} />}
+        {/* Toggleable Collapsible ChildSidebar */}
+        <ChildSidebar
+          activeTab="Questionnaire"
+          screenKey="questionnaire"
+          initialCollapsed={true}
+          navigation={navigation}
+          onTabPress={handleSidebarTabPress}
+          isMobileDrawerOpen={isMobileDrawerOpen}
+          onCloseMobileDrawer={() => setIsMobileDrawerOpen(false)}
+        />
         <View style={styles.mainArea}>
           <LinearGradient colors={['#F8FAFC', '#F1F5F9', '#F8FAFC']} style={styles.safeArea}>
+            <View style={[styles.focusTopBar, !isDesktop && styles.focusTopBarMobile]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: isDesktop ? 10 : 6 }}>
+                {!isDesktop && (
+                  <TouchableOpacity
+                    style={styles.hamburgerBtn}
+                    onPress={() => setIsMobileDrawerOpen(true)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={{ fontSize: 18, color: '#475569' }}>☰</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={[styles.backToDashboardBtn, !isDesktop && styles.backToDashboardBtnMobile]}
+                  onPress={() => navigation.navigate('ChildDashboard')}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.backToDashboardText} numberOfLines={1}>
+                    ← {isDesktop ? t('common.backToDashboard', 'Back to Dashboard') : t('questionnaire.back', 'Back')}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View style={[styles.topBarCenter, !isDesktop && styles.topBarCenterMobile]}>
+                <Text style={[styles.topBarCounterText, !isDesktop && styles.topBarCounterTextMobile]} numberOfLines={1}>
+                  {t('questionnaire.resultTitle', 'Check-in Results')} 📊
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
+                <LanguageDropdown variant="compact" />
+              </View>
+            </View>
             <ScrollView style={styles.resultScroll} contentContainerStyle={styles.resultContainer}>
 
               {/* MOOD HEADER */}
               <Text style={styles.resultEmoji}>{mood.emoji}</Text>
-              <Text style={styles.resultMoodTitle}>{mood.title}</Text>
-              <Text style={styles.resultScoreLabel}>Stress Score: {Math.round(score)}/100</Text>
+              <Text style={styles.resultMoodTitle}>
+                {t(`questionnaire.profile_${mood.key?.toLowerCase()}_title`, mood.title)}
+              </Text>
+              <Text style={styles.resultScoreLabel}>
+                {t('questionnaire.scoreLabel', { score: Math.round(score), defaultValue: `Stress Score: ${Math.round(score)}/100` })}
+              </Text>
 
               {/* PIE CHART */}
               <PieChart
@@ -674,8 +1095,8 @@ export const QuestionnaireScreen = ({ navigation }) => {
                 donut={true}
                 strokeWidth={22}
                 centerTitle={`${Math.round(score)}`}
-                centerSubtitle="SCORE"
-                title="Stress Breakdown"
+                centerSubtitle={t('common.streak', 'SCORE')}
+                title={t('questionnaire.stressBreakdown', 'Stress Breakdown')}
               />
 
               {/* SIMPLE TIP */}
@@ -690,7 +1111,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
                 activeOpacity={0.88}
                 onPress={() => navigation.replace('ChildDashboard')}
               >
-                <Text style={styles.primaryButtonText}>Back to Dashboard →</Text>
+                <Text style={styles.primaryButtonText}>{t('questionnaire.returnHome', 'Return to Dashboard')} →</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -702,7 +1123,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <AppIcon name={sharedParentSuccess ? "check" : "family"} size={18} color={sharedParentSuccess ? "#059669" : "#6E56D6"} strokeWidth={2.2} />
                   <Text style={[styles.execShareBtnText, sharedParentSuccess && { color: '#059669' }]}>
-                    {sharedParentSuccess ? 'Shared with Parent' : 'Share with Parent'}
+                    {sharedParentSuccess ? t('questionnaire.sharedWithParent', 'Shared with Parent ✓') : t('questionnaire.shareWithParent', 'Share with Parent')}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -716,13 +1137,13 @@ export const QuestionnaireScreen = ({ navigation }) => {
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <AppIcon name={sharedCounselorSuccess ? "check" : "counselor"} size={18} color={sharedCounselorSuccess ? "#059669" : "#2563EB"} strokeWidth={2.2} />
                   <Text style={[styles.execShareBtnCounselorText, sharedCounselorSuccess && { color: '#059669' }]}>
-                    {sharedCounselorSuccess ? 'Shared with Counselor' : 'Share with Counselor'}
+                    {sharedCounselorSuccess ? t('questionnaire.sharedWithCounselor', 'Shared with Counselor ✓') : t('questionnaire.shareWithCounselor', 'Share with Counselor')}
                   </Text>
                 </View>
               </TouchableOpacity>
 
               <TouchableOpacity style={styles.againButton} activeOpacity={0.7} onPress={startAgain}>
-                <Text style={styles.againButtonText}>Retake Assessment</Text>
+                <Text style={styles.againButtonText}>{t('questionnaire.retake', 'Retake Assessment')}</Text>
               </TouchableOpacity>
 
             </ScrollView>
@@ -739,11 +1160,11 @@ export const QuestionnaireScreen = ({ navigation }) => {
                   <View style={styles.counselorModalHeader}>
                     <View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-    <AppIcon name="counselor" size={20} color="#6366F1" strokeWidth={2.2} />
-    <Text style={styles.counselorModalTitle}>Select Your Counselor</Text>
-  </View>
+                        <AppIcon name="counselor" size={20} color="#6366F1" strokeWidth={2.2} />
+                        <Text style={styles.counselorModalTitle}>{t('questionnaire.selectCounselor', 'Select Your Counselor')}</Text>
+                      </View>
                       <Text style={styles.counselorModalSub}>
-                        Choose an approved specialist to review your assessment & start a 1-on-1 chat
+                        {t('questionnaire.selectCounselorSub', 'Choose an approved specialist to review your assessment & start a 1-on-1 chat')}
                       </Text>
                     </View>
                     <TouchableOpacity
@@ -779,7 +1200,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
                       {approvedCounselors.length === 0 && (
                         <View style={{ padding: 24, alignItems: 'center' }}>
                           <Text style={{ fontSize: 14, color: '#64748B', textAlign: 'center' }}>
-                            No counselors available right now. Try again later.
+                            {t('questionnaire.noCounselors', 'No counselors available right now. Try again later.')}
                           </Text>
                         </View>
                       )}
@@ -788,6 +1209,7 @@ export const QuestionnaireScreen = ({ navigation }) => {
                 </View>
               </View>
             </Modal>
+            {renderLeaveConfirmModal()}
           </LinearGradient>
         </View>
       </View>
@@ -796,6 +1218,76 @@ export const QuestionnaireScreen = ({ navigation }) => {
 };
 
 const styles = StyleSheet.create({
+  // CONFIRM LEAVE MODAL STYLES
+  confirmModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    zIndex: 9999,
+  },
+  confirmModalBox: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  confirmModalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#1E1B4B',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  confirmModalMsg: {
+    fontSize: 14,
+    color: '#64748B',
+    textAlign: 'center',
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  confirmModalActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  confirmStayBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
+  confirmStayText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  confirmLeaveBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#7C3AED',
+    alignItems: 'center',
+  },
+  confirmLeaveText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  hamburgerBtn: {
+    padding: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    marginRight: 4,
+  },
+
   // LAYOUT STYLES
   appContainer: {
     flex: 1,
@@ -954,18 +1446,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#475569',
   },
-  nextBtn: {
-    flex: 2,
-    paddingVertical: 14,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  nextBtnText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
 
   // INTERLUDE STYLES
   interludeContainer: {
@@ -1025,7 +1505,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   moodHeroEmoji: { fontSize: 44, marginBottom: 8 },
-  moodHeroTitle: { fontSize: 20, fontWeight: '800', marginBottom: 4 },
+  moodHeroTitle: { fontSize: 20, fontWeight: '800', marginBottom: 6, textAlign: 'center', width: '100%' },
   moodHeroSummary: { fontSize: 13, color: '#475569', textAlign: 'center', lineHeight: 20 },
   interludeTextBox: {
     width: '100%',
@@ -1045,12 +1525,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#4F46E5',
     borderRadius: 14,
     paddingVertical: 16,
+    paddingHorizontal: 16,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   interludeActionBtnText: {
     fontSize: 15,
     fontWeight: '800',
     color: '#FFFFFF',
+    textAlign: 'center',
   },
 
   // RESULTS STYLES
@@ -1456,4 +1939,60 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   shareWithDocBtnText: { color: '#6D28D9', fontSize: 13, fontWeight: '800' },
+  focusTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    zIndex: 10,
+    gap: 8,
+  },
+  focusTopBarMobile: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  backToDashboardBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+  },
+  backToDashboardBtnMobile: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  backToDashboardText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  topBarCenter: {
+    alignItems: 'center',
+  },
+  topBarCenterMobile: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 4,
+  },
+  topBarCounterText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#1E293B',
+  },
+  topBarCounterTextMobile: {
+    fontSize: 12,
+  },
+  topProgressBarTrack: {
+    height: 4,
+    backgroundColor: '#E2E8F0',
+    width: '100%',
+  },
+  topProgressBarFill: {
+    height: '100%',
+    borderRadius: 2,
+  },
 });

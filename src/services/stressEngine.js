@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabaseClient';
 import { getApiHost } from './apiConfig';
 
@@ -160,25 +162,32 @@ export const calculateStressAssessment = async (userId, newQuestionnaireScore = 
 
       // M10: Dispatch in-app and push notification alert to authorized parent and counselor
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const token = session?.access_token;
-        const apiHost = getApiHost();
-
-        await fetch(`${apiHost}/api/notifications/trigger-alert`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token || ''}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            event_type: 'stress_alert',
-            child_id: userId,
-            details: {
-              risk_level: stressLevel,
-              contributing_factors: factors
-            }
-          })
-        });
+        let token = await AsyncStorage.getItem('@alphacare_auth_token');
+        if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          token = window.localStorage.getItem('@alphacare_auth_token');
+        }
+        if (!token) {
+          const { data: { session } } = await supabase.auth.getSession();
+          token = session?.access_token;
+        }
+        if (token) {
+          const apiHost = getApiHost();
+          await fetch(`${apiHost}/api/notifications/trigger-alert`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              event_type: 'stress_alert',
+              child_id: userId,
+              details: {
+                risk_level: stressLevel,
+                contributing_factors: factors
+              }
+            })
+          });
+        }
       } catch (notifErr) {
         console.warn('M10 alert dispatch notice:', notifErr.message);
       }

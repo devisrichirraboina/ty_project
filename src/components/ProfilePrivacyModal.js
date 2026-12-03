@@ -13,6 +13,7 @@ import {
   Image,
   Switch,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { clearUserAuthSession } from '../services/authGuard';
@@ -25,6 +26,7 @@ export const ProfilePrivacyModal = ({
   onProfileUpdated,
   navigation,
 }) => {
+  const { t } = useTranslation();
   // Navigation tabs inside the modal
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'account' | 'privacy' | 'security' | 'data' | 'notifications'
 
@@ -118,13 +120,8 @@ export const ProfilePrivacyModal = ({
       const activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
       const { data: { user } } = await supabase.auth.getUser();
 
-      const isCounselorOrParent = user && (
-        user.email === 'veda.siddi@alphacare.com' ||
-        user.email?.toLowerCase().includes('counselor') ||
-        user.user_metadata?.role === 'counselor' ||
-        user.user_metadata?.role === 'parent' ||
-        (activeEmail && user.email && user.email.toLowerCase() !== activeEmail.toLowerCase())
-      );
+      const userRole = user?.app_metadata?.role || user?.user_metadata?.role;
+      const isCounselorOrParent = user && (userRole === 'counselor' || userRole === 'parent' || userRole === 'admin');
 
       if (user && !isCounselorOrParent) {
         const meta = user.user_metadata || {};
@@ -140,12 +137,12 @@ export const ProfilePrivacyModal = ({
         if (meta.customPhotoUrl) setCustomPhotoUrl(meta.customPhotoUrl);
         if (meta.address) setAddress(meta.address);
       } else {
-        const safeChildName = activeName || (userName && !userName.toLowerCase().includes('veda') ? userName : 'Devisri chirraboina');
-        const safeEmail = activeEmail || 'chirraboinad@gmail.com';
+        const safeChildName = activeName || userName || 'Friend';
+        const safeEmail = activeEmail || '';
         setName(safeChildName);
         setEmail(safeEmail);
-        setUsername(safeEmail.split('@')[0] || 'child_explorer');
-        setNewUsernameInput(safeEmail.split('@')[0] || 'child_explorer');
+        setUsername(safeEmail ? safeEmail.split('@')[0] : 'friend');
+        setNewUsernameInput(safeEmail ? safeEmail.split('@')[0] : 'friend');
       }
 
       // Load cached privacy settings
@@ -536,7 +533,7 @@ export const ProfilePrivacyModal = ({
                 {/* Avatar & Photo Action Card */}
                 <View style={styles.cardBox}>
                   <Text style={styles.cardBoxTitle}>Profile Picture / Avatar</Text>
-                  
+
                   <View style={styles.avatarActionsRow}>
                     <TouchableOpacity style={styles.actionBtnPrimary} onPress={handlePhotoUpload} activeOpacity={0.8}>
                       <Text style={styles.actionBtnTextPrimary}>📤 Upload Photo</Text>
@@ -668,7 +665,7 @@ export const ProfilePrivacyModal = ({
 
                 <View style={styles.cardBox}>
                   <Text style={styles.cardBoxTitle}>Username Settings</Text>
-                  
+
                   <View style={styles.fieldGroup}>
                     <Text style={styles.inputLabel}>Current Username</Text>
                     <View style={styles.readOnlyBox}>
@@ -1021,7 +1018,7 @@ export const ProfilePrivacyModal = ({
                                 await clearUserAuthSession();
                                 onClose();
                                 if (navigation) navigation.replace('RoleSelection');
-                              } catch (e) {}
+                              } catch (e) { }
                             }}
                           >
                             <Text style={styles.confirmDeleteBtnText}>Confirm Delete</Text>
