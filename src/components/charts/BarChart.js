@@ -9,9 +9,10 @@ export const BarChart = ({ data, height = 150, maxValue = 5, barColor = '#A7F3D0
     <View style={styles.container}>
       {title && <Text style={styles.title}>{title}</Text>}
       
-      <View style={[styles.chartArea, { height }]}>
+      <View style={styles.chartArea}>
         {chartData.map((item, index) => {
-          const barHeight = Math.max((item.value / maxValue) * height, 10);
+          const safeVal = Math.max(0.4, Math.min(maxValue, Number(item.value) || 0));
+          const barHeight = Math.max((safeVal / maxValue) * height, 10);
           
           return (
             <View key={index} style={styles.barCol}>
@@ -51,13 +52,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
     color: '#26345D',
-    marginBottom: 20,
+    marginBottom: 18,
   },
   chartArea: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
     width: '100%',
+    paddingTop: 6,
   },
   barCol: {
     alignItems: 'center',

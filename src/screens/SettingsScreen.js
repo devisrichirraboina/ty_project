@@ -58,22 +58,22 @@ export const SettingsScreen = ({ navigation, route }) => {
   const isDesktop = width >= 900;
 
   const currentParams = route?.params || {};
-  const initialName = currentParams.childName || currentParams.name || 'Aarav';
+  const initialName = currentParams.childName || currentParams.name || 'Student';
 
-  // State for user profile
+  // State for user profile (populated dynamically from authenticated session/storage)
   const [profile, setProfile] = useState({
     name: initialName,
-    username: currentParams.username || 'aarav_patel',
-    email: currentParams.email || 'aarav@alphacare.app',
-    age: String(currentParams.age || '13'),
-    avatar: '👦',
+    username: currentParams.username || '',
+    email: currentParams.email || '',
+    age: currentParams.age ? String(currentParams.age) : '',
+    avatar: '👧',
     profileImage: currentParams.profileImage || null,
-    bio: 'Learning, growing, and smiling every day! 🌟',
-    address: 'B-204, Green Meadows, Garden Road',
-    city: 'Mumbai',
-    school: 'St. Xavier International School',
-    guardianName: 'Priya Patel (Mother)',
-    guardianPhone: '+91 98765 43210',
+    bio: '',
+    address: '',
+    city: '',
+    school: '',
+    guardianName: '',
+    guardianPhone: '',
     notifications: true,
   });
 
@@ -110,7 +110,22 @@ export const SettingsScreen = ({ navigation, route }) => {
             ...parsed,
           }));
         } else {
-          // Check alphacare_accounts for matching user
+          let tok = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+          if (!tok && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            tok = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+          }
+          if (tok && typeof atob === 'function') {
+            const parts = String(tok).split('.');
+            if (parts.length === 3) {
+              const dec = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
+              setProfile((prev) => ({
+                ...prev,
+                name: dec?.name || prev.name,
+                username: dec?.username || prev.username,
+                email: dec?.email || prev.email,
+              }));
+            }
+          }
           const accountsStr = await AsyncStorage.getItem('alphacare_accounts');
           if (accountsStr) {
             const accounts = JSON.parse(accountsStr);

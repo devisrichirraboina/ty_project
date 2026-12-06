@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
+import { recordChildMoodEntry, recordChildActivity } from '../services/streakService';
 import { supabase } from '../services/supabaseClient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ChildSidebar } from '../components/ChildSidebar';
@@ -501,36 +502,43 @@ export const FacialEmotionScreen = ({ navigation, route }) => {
       const normalizedMood = rawMood === 'Tense' ? 'Anxious' : rawMood;
       const moodScore = moodScoreMap[rawMood] || 3;
 
-      // Save to local mood entries so ChildDashboard & My Week stay in sync
-      try {
-        let storedStr = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-        if (!storedStr && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          storedStr = window.localStorage.getItem('@alphacare_child_mood_entries');
-        }
-        const list = storedStr ? JSON.parse(storedStr) : [];
-        const safeList = Array.isArray(list) ? list : [];
-        safeList.push({
-          mood: normalizedMood,
-          mood_score: moodScore,
-          created_at: new Date().toISOString(),
-        });
-        await AsyncStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(safeList));
-        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(safeList));
-        }
-      } catch (locErr) { }
+      // Save to user-scoped storage + backend /api/moods (+ Supabase when active)
+      await recordChildMoodEntry({
+        mood: normalizedMood,
+        mood_score: moodScore,
+        source: 'face_scan',
+      });
+      await recordChildActivity({
+        activity_id: 'face_emotion_scan',
+        activity_title: 'Face Emotion AI Scan',
+        category: 'Emotion Scan',
+        duration_seconds: 60,
+      });
 
-      const localToken = await getLocalAuthToken();
-      if (!localToken) {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          await supabase.from('mood_entries').insert({
-            child_id: user.id,
-            mood: rawMood,
-            mood_score: moodScore,
+      // Also push live stress reading to /api/stress-assessments so ParentDashboard reflects live scans
+      try {
+        let authToken = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+        if (!authToken) authToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+        if (!authToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          authToken = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+        }
+        if (!authToken) {
+          authToken = (await supabase.auth.getSession()).data?.session?.access_token;
+        }
+        if (authToken && scanResult.stressScore != null) {
+          await fetch(`${getApiHost()}/api/stress-assessments`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              final_stress_score: Number(scanResult.stressScore),
+              stress_level: scanResult.stressLevel || (Number(scanResult.stressScore) >= 76 ? 'Critical' : Number(scanResult.stressScore) >= 51 ? 'High' : Number(scanResult.stressScore) >= 26 ? 'Moderate' : 'Low'),
+              dominant_mood: normalizedMood,
+              mood_score: moodScore,
+              source: 'face_scan',
+            }),
           });
         }
-      }
+      } catch (beErr) {}
       setIsCheckinSaved(true);
     } catch (err) {
       console.log('Error saving check-in:', err);

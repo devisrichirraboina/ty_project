@@ -27,6 +27,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' ? width >= 600 : width >= 768;
+  const isSplitDesktop = width >= 900;
 
   const {
     counselorId,
@@ -59,17 +60,142 @@ export const CounselorChatScreen = ({ navigation, route }) => {
   const [isLoadingApproved, setIsLoadingApproved] = useState(false);
   const [showCounselorDirectory, setShowCounselorDirectory] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isMeetingsModalVisible, setIsMeetingsModalVisible] = useState(false);
 
-  const getLocalAuthToken = async () => {
+  const parseMsgMeta = (msg) => {
     try {
-      let localToken = await AsyncStorage.getItem('@alphacare_auth_token');
-      if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        localToken = window.localStorage.getItem('@alphacare_auth_token');
-      }
-      return localToken || null;
+      if (!msg?.metadata) return {};
+      return typeof msg.metadata === 'string' ? JSON.parse(msg.metadata || '{}') : (msg.metadata || {});
     } catch (e) {
-      return null;
+      return {};
     }
+  };
+
+  const openMeetingLink = (raw) => {
+    const rawLink = (raw || '').trim();
+    let finalUrl = rawLink;
+    if (!rawLink || rawLink.includes('alphacare-session') || !rawLink.startsWith('http')) {
+      finalUrl = 'https://meet.jit.si/AlphaCare-Counseling-Session';
+    }
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.open(finalUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      Alert.alert('Join Meeting', `Opening consultation meeting room:\n${finalUrl}`);
+    }
+  };
+
+  const getMeetingScheduleState = (dateStr, timeStr) => {
+    const dm = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!dm) {
+      return { phase: 'upcoming', badgeLabel: 'Scheduled', actionLabel: `Scheduled: ${dateStr || 'TBD'} ${timeStr || ''}`.trim(), canJoin: false };
+    }
+    const tm = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+    let hours = tm ? parseInt(tm[1], 10) : 11;
+    const mins = tm ? parseInt(tm[2], 10) : 0;
+    const ampm = tm?.[3]?.toUpperCase();
+    if (ampm === 'PM' && hours < 12) hours += 12;
+    if (ampm === 'AM' && hours === 12) hours = 0;
+
+    const start = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), hours, mins, 0, 0);
+    const startMs = start.getTime();
+    const openMs = startMs - 15 * 60 * 1000;
+    const endMs = startMs + 60 * 60 * 1000;
+    const now = new Date();
+    const nowMs = now.getTime();
+
+    if (nowMs > endMs) {
+      return {
+        phase: 'completed',
+        badgeLabel: 'Completed',
+        actionLabel: '✓ Session Completed (Past)',
+        canJoin: false,
+      };
+    }
+
+    if (nowMs >= openMs && nowMs <= endMs) {
+      return {
+        phase: 'live',
+        badgeLabel: 'Live / Starting',
+        actionLabel: '📹 Join Video Call Now',
+        canJoin: true,
+      };
+    }
+
+    const isToday = start.toDateString() === now.toDateString();
+    return {
+      phase: 'upcoming',
+      badgeLabel: 'Upcoming',
+      actionLabel: isToday
+        ? `⏰ Opens 15 min before ${timeStr || 'session'}`
+        : `🔒 Scheduled for ${dateStr} • ${timeStr || '11:00 AM'}`,
+      canJoin: false,
+    };
+  };
+
+  const scheduledMeetings = (messages || [])
+    .map((msg, idx) => {
+      const meta = parseMsgMeta(msg);
+      if (msg?.message_type !== 'meeting_invite' && !meta?.date) return null;
+      return {
+        id: msg.id || `meet_${idx}`,
+        topic: meta.topic || t('counselorChat.sessionScheduled', 'Wellness & Report Review Session'),
+        date: meta.date || (msg.created_at ? new Date(msg.created_at).toISOString().split('T')[0] : 'Scheduled'),
+        time: meta.time || '11:00 AM',
+        link: meta.link || 'https://meet.jit.si/AlphaCare-Counseling-Session',
+        createdAt: msg.created_at || '',
+        arrangedBy: targetCounselor.name || 'Counselor',
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+  const renderMeetingSideCard = (item) => {
+    const mState = getMeetingScheduleState(item.date, item.time);
+    const statusPillStyle = mState.phase === 'completed'
+      ? styles.meetingStatusCompletedPill
+      : mState.phase === 'live'
+        ? styles.meetingStatusLivePill
+        : styles.meetingSideStatusPill;
+    const statusTextStyle = mState.phase === 'completed'
+      ? styles.meetingStatusCompletedText
+      : mState.phase === 'live'
+        ? styles.meetingStatusLiveText
+        : styles.meetingSideStatusText;
+
+    return (
+      <View key={item.id} style={[styles.meetingSideCard, mState.phase === 'completed' && styles.meetingSideCardPast]}>
+        <View style={styles.meetingSideTopRow}>
+          <View style={styles.meetingDateChip}>
+            <Text style={styles.meetingDateChipText}>📅 {item.date}</Text>
+          </View>
+          <View style={styles.meetingTimeChip}>
+            <Text style={styles.meetingTimeChipText}>⏰ {item.time}</Text>
+          </View>
+        </View>
+        <Text style={styles.meetingSideTopic}>{item.topic}</Text>
+        <View style={styles.meetingSideMetaRow}>
+          <Text style={styles.meetingSideBy}>With {item.arrangedBy}</Text>
+          <View style={statusPillStyle}>
+            <Text style={statusTextStyle}>{mState.badgeLabel}</Text>
+          </View>
+        </View>
+        {item.link && mState.canJoin ? (
+          <TouchableOpacity
+            style={styles.meetingSideJoinBtn}
+            onPress={() => openMeetingLink(item.link)}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.meetingSideJoinBtnText}>{mState.actionLabel}</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={mState.phase === 'completed' ? styles.meetingPastNoteBox : styles.meetingLockedNoteBox}>
+            <Text style={mState.phase === 'completed' ? styles.meetingPastNoteText : styles.meetingLockedNoteText}>
+              {mState.actionLabel}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
   };
 
   const decodeJwtPayload = (jwtToken) => {
@@ -78,6 +204,48 @@ export const CounselorChatScreen = ({ navigation, route }) => {
       if (parts.length !== 3 || typeof atob !== 'function') return null;
       const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
       return JSON.parse(decodeURIComponent(escape(atob(b64))));
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const getLocalAuthToken = async () => {
+    try {
+      const readKey = async (k) => {
+        let val = await AsyncStorage.getItem(k);
+        if (!val && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          val = window.localStorage.getItem(k);
+        }
+        return val || null;
+      };
+      const expectedRole = propRole === 'counselor' ? 'counselor' : (propRole === 'child' ? 'child' : null);
+      if (expectedRole === 'counselor') {
+        const cTok = await readKey('@alphacare_auth_token_counselor');
+        if (cTok) return cTok;
+      } else if (expectedRole === 'child') {
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          const tabTok = window.sessionStorage.getItem('@alphacare_tab_auth_token_child');
+          if (tabTok) return tabTok;
+        }
+        const chTok = await readKey('@alphacare_auth_token_child');
+        if (chTok) return chTok;
+      } else {
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          const tabTok = window.sessionStorage.getItem('@alphacare_tab_auth_token_child');
+          if (tabTok) return tabTok;
+        }
+        const chTok = await readKey('@alphacare_auth_token_child');
+        if (chTok) return chTok;
+      }
+      const genericTok = await readKey('@alphacare_auth_token');
+      if (genericTok && expectedRole) {
+        const payload = decodeJwtPayload(genericTok);
+        const tokRole = String(payload?.role || '').toLowerCase();
+        if (tokRole && tokRole !== expectedRole && tokRole !== 'admin') {
+          return null;
+        }
+      }
+      return genericTok || null;
     } catch (e) {
       return null;
     }
@@ -133,6 +301,71 @@ export const CounselorChatScreen = ({ navigation, route }) => {
   const [meetingLink, setMeetingLink] = useState(() => `https://meet.jit.si/AlphaCare-Session-${Math.floor(100000 + Math.random() * 900000)}`);
   const [isSchedulingMeeting, setIsSchedulingMeeting] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [chatMeetingAvail, setChatMeetingAvail] = useState({
+    loading: false,
+    is_off: false,
+    free_slots: ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'],
+    open_slots: ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'],
+    booked_slots: [],
+  });
+
+  const parseMeetingMinutes = (timeStr) => {
+    const m = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+    if (!m) return null;
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const mer = (m[3] || '').toUpperCase();
+    if (mer === 'PM' && h < 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  };
+
+  const buildMeetingIso = (dateStr, timeStr) => {
+    const mins = parseMeetingMinutes(timeStr);
+    const h = mins !== null ? Math.floor(mins / 60) : 11;
+    const min = mins !== null ? mins % 60 : 0;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) {
+      const [y, mo, d] = dateStr.split('-').map(Number);
+      return new Date(y, mo - 1, d, h, min, 0, 0).toISOString();
+    }
+    return new Date().toISOString();
+  };
+
+  const fetchChatMeetingAvailability = async (dateStr = meetingDate) => {
+    if (!dateStr) return;
+    setChatMeetingAvail((prev) => ({ ...prev, loading: true }));
+    try {
+      const localToken = await getLocalAuthToken();
+      const token = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+      if (!token) return;
+      const cId = targetCounselor?.id || currentUser?.id || '';
+      const qs = new URLSearchParams({ date: dateStr });
+      if (cId) qs.append('counselorId', cId);
+      const res = await fetch(`${getApiHost()}/api/counselor/availability?${qs.toString()}`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setChatMeetingAvail({
+          loading: false,
+          is_off: Boolean(json.is_off),
+          free_slots: Array.isArray(json.free_slots) ? json.free_slots : [],
+          open_slots: Array.isArray(json.open_slots) ? json.open_slots : [],
+          booked_slots: Array.isArray(json.booked_slots) ? json.booked_slots : [],
+        });
+        return;
+      }
+    } catch (e) {
+      console.log('Chat availability check note:', e.message);
+    }
+    setChatMeetingAvail((prev) => ({ ...prev, loading: false }));
+  };
+
+  useEffect(() => {
+    if (isMeetingModalVisible && meetingDate) {
+      fetchChatMeetingAvailability(meetingDate);
+    }
+  }, [isMeetingModalVisible, meetingDate]);
 
   const scrollViewRef = useRef(null);
 
@@ -245,13 +478,13 @@ export const CounselorChatScreen = ({ navigation, route }) => {
       setTargetCounselor(counselorObj);
       setShowCounselorDirectory(false);
 
-      // Persist the link locally for this child
+      // Persist the link strictly per-child (never share unscoped across different students)
       const linkKey = `@alphacare_linked_counselor_${activeChildId}`;
       await AsyncStorage.setItem(linkKey, JSON.stringify(counselorObj));
-      await AsyncStorage.setItem('@alphacare_linked_counselor', JSON.stringify(counselorObj));
+      await AsyncStorage.removeItem('@alphacare_linked_counselor').catch(() => {});
       if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(linkKey, JSON.stringify(counselorObj));
-        window.localStorage.setItem('@alphacare_linked_counselor', JSON.stringify(counselorObj));
+        window.localStorage.removeItem('@alphacare_linked_counselor');
       }
 
       // Upsert in Supabase counselor_child_assignments when using Supabase session
@@ -307,6 +540,9 @@ export const CounselorChatScreen = ({ navigation, route }) => {
       } catch (beErr) { }
 
       if (localMsgs.length === 0 && backendMsgs.length === 0) {
+        const displayNameForWelcome =
+          (currentUser?.user_metadata?.full_name && !isInvalidChildName(currentUser.user_metadata.full_name) ? currentUser.user_metadata.full_name : '') ||
+          (!isInvalidChildName(resolvedChildName) ? resolvedChildName : 'there');
         const welcomeMsg = {
           id: `welcome_${counselor.user_id}_${activeChildId}_${Date.now()}`,
           counselor_id: counselor.user_id,
@@ -314,7 +550,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           sender_id: counselor.user_id,
           sender_role: 'counselor',
           message_type: 'text',
-          message: `Hello ${resolvedChildName}! I am ${counselorObj.name}, your verified counselor approved by AlphaCare Admin. I am here to support you in a safe, confidential space. How can I help you today?`,
+          message: `Hello ${displayNameForWelcome}! I am ${counselorObj.name}, your verified counselor approved by AlphaCare Admin. I am here to support you in a safe, confidential space. How can I help you today?`,
           created_at: new Date().toISOString()
         };
         localMsgs = [welcomeMsg];
@@ -434,41 +670,56 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         effectiveChildId = user.id;
         setChildId(user.id);
 
-        // Resolve real child name - sanitize against any counselor leaks
-        let childRealName = propChildName && !isInvalidChildName(propChildName) ? propChildName : null;
+        // Resolve real child name strictly from verified identity / user-scoped cache (never leak prior user cache)
+        const meta = user?.user_metadata || {};
+        const verifiedTokenName = [meta.nickname, meta.full_name, meta.name, meta.username]
+          .find((n) => n && !isInvalidChildName(n));
+
+        let scopedNickname = null;
         try {
-          if (!childRealName) {
-            const activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
-            if (activeName && !isInvalidChildName(activeName)) childRealName = activeName;
+          if (user?.id) {
+            scopedNickname = await AsyncStorage.getItem(`@alphacare_child_nickname_${user.id}`);
+            if (!scopedNickname && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+              scopedNickname = window.localStorage.getItem(`@alphacare_child_nickname_${user.id}`);
+            }
           }
-          if (!childRealName && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-            const webName = window.localStorage.getItem('@alphacare_active_user_name');
-            if (webName && !isInvalidChildName(webName)) childRealName = webName;
-          }
-          if (!childRealName) {
+        } catch (nickErr) { }
+
+        let childRealName = (propChildName && !isInvalidChildName(propChildName))
+          ? propChildName
+          : (scopedNickname && !isInvalidChildName(scopedNickname))
+            ? scopedNickname
+            : verifiedTokenName || null;
+
+        if (!childRealName && user?.email && !String(user.email).toLowerCase().endsWith('@child.alphacare.internal')) {
+          const emailPrefix = String(user.email).split('@')[0];
+          if (emailPrefix && !isInvalidChildName(emailPrefix)) childRealName = emailPrefix;
+        }
+
+        if (!childRealName) {
+          try {
             const childProf = await AsyncStorage.getItem('@alphacare_child_profile_settings');
             if (childProf) {
               const cp = JSON.parse(childProf);
-              if (cp.name && !isInvalidChildName(cp.name)) childRealName = cp.name;
+              const matchesUser = (cp.userId && String(cp.userId) === String(user.id)) ||
+                (user?.email && cp.email && String(cp.email).toLowerCase() === String(user.email).toLowerCase());
+              if (matchesUser && cp.name && !isInvalidChildName(cp.name)) {
+                childRealName = cp.name;
+              }
             }
-          }
-          if (!childRealName) {
-            const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-            if (lastEmail && !lastEmail.toLowerCase().includes('counselor')) {
-              childRealName = lastEmail.split('@')[0];
-            }
-          }
-        } catch (nameErr) { }
+          } catch (nameErr) { }
+        }
 
         const finalChildName = childRealName || 'Student';
         setResolvedChildName(finalChildName);
 
-        // Check if an approved counselor is already linked for this child
+        // Check strictly per-child linked counselor (never inherit another child's unscoped counselor)
         let linkedCounselor = null;
         try {
-          const storedLink =
-            (await AsyncStorage.getItem(`@alphacare_linked_counselor_${user.id}`)) ||
-            (await AsyncStorage.getItem('@alphacare_linked_counselor'));
+          let storedLink = await AsyncStorage.getItem(`@alphacare_linked_counselor_${user.id}`);
+          if (!storedLink && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            storedLink = window.localStorage.getItem(`@alphacare_linked_counselor_${user.id}`);
+          }
           if (storedLink) {
             const parsed = JSON.parse(storedLink);
             if (parsed?.id && parsed?.name) {
@@ -476,7 +727,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
             }
           }
 
-          // If not in local storage, check route param if valid
+          // If route explicitly passed a counselor, persist strictly under this child's key
           if (!linkedCounselor && counselorId && counselorName && counselorName !== 'Counselor') {
             linkedCounselor = {
               id: counselorId,
@@ -523,7 +774,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         if (linkedCounselor) {
           setTargetCounselor(linkedCounselor);
           setShowCounselorDirectory(false);
-          const loadedMsgs = await fetchMessages(false, null, linkedCounselor.id, user.id);
+          const loadedMsgs = await fetchMessages(false, null, linkedCounselor.id, user.id, finalChildName);
           if (!loadedMsgs || loadedMsgs.length === 0) {
             const freshWelcome = {
               id: `welcome_${linkedCounselor.id}_${user.id}_${Date.now()}`,
@@ -545,40 +796,25 @@ export const CounselorChatScreen = ({ navigation, route }) => {
           await fetchApprovedCounselors();
         }
       } else {
-        // Counselor viewing — resolve child name & counselor identity
+        // Counselor viewing — resolve child name & counselor identity cleanly
         effectiveChildId = effectiveChildId || 'student_case';
         setChildId(effectiveChildId);
 
-        let foundName = (propChildName && propChildName !== 'Student' && propChildName !== 'Child' && propChildName !== 'Patient') ? propChildName : null;
-        if (!foundName) {
-          try {
-            const lastEmail = await AsyncStorage.getItem('@alphacare_last_registered_email');
-            if (lastEmail) {
-              foundName = lastEmail.split('@')[0];
-            }
-            if (!foundName) {
-              const lastRep = await AsyncStorage.getItem('@alphacare_last_shared_report');
-              if (lastRep) {
-                const p = JSON.parse(lastRep);
-                if (p.childName && p.childName !== 'Student') foundName = p.childName;
-              }
-            }
-          } catch (ne) { }
-        }
+        const foundName = (propChildName && !isInvalidChildName(propChildName)) ? propChildName : null;
         const finalFoundName = foundName || 'Student';
         setResolvedChildName(finalFoundName);
 
         // Prepopulate counselor's targetCounselor with verified profile info
         const counselorObj = {
-          id: counselorId || 'counselor_assigned',
-          name: counselorName || 'Approved Child Counselor',
+          id: counselorId || user?.id || 'counselor_assigned',
+          name: counselorName || user?.user_metadata?.full_name || 'Approved Child Counselor',
           qualification: 'Clinical Psychologist',
           experience: 'Certified',
           specialization: 'Youth Wellbeing & Mindfulness'
         };
         setTargetCounselor(counselorObj);
 
-        await fetchMessages(false, null, counselorObj.id, effectiveChildId);
+        await fetchMessages(false, null, counselorObj.id, effectiveChildId, finalFoundName);
       }
     } catch (e) {
       console.log('Error initializing chat:', e);
@@ -621,7 +857,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
     }
   };
 
-  const fetchMessages = async (showLoading = false, fallbackMsgs = null, cId = null, sId = null) => {
+  const fetchMessages = async (showLoading = false, fallbackMsgs = null, cId = null, sId = null, overrideChildName = null) => {
     if (showLoading) setIsLoading(true);
     const activeCounselorId = cId || targetCounselor.id || counselorId || '';
     const activeChildId = sId || childId || '';
@@ -723,7 +959,24 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         } catch (dbErr) { }
       }
 
-      const combined = Array.from(msgMap.values());
+      const activeNameForWelcome = (overrideChildName && !isInvalidChildName(overrideChildName))
+        ? overrideChildName
+        : (!isInvalidChildName(resolvedChildName) ? resolvedChildName : null);
+
+      const combined = Array.from(msgMap.values()).map((msg) => {
+        if (
+          activeNameForWelcome &&
+          String(msg?.id || '').startsWith('welcome_') &&
+          typeof msg?.message === 'string' &&
+          /^Hello\s+[^!]+!\s+I am\s+/i.test(msg.message)
+        ) {
+          return {
+            ...msg,
+            message: msg.message.replace(/^Hello\s+[^!]+!/i, `Hello ${activeNameForWelcome}!`),
+          };
+        }
+        return msg;
+      });
       combined.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
       setMessages(combined);
       return combined;
@@ -832,17 +1085,76 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
     setIsSchedulingMeeting(true);
     try {
-      const scheduledDateTime = new Date(`${meetingDate}T10:00:00`).toISOString();
       const currentMeetingTopic = meetingTopic || 'Wellness & Report Review Session';
       const currentMeetingTime = meetingTime || '11:00 AM';
       const currentMeetingLink = meetingLink || 'https://meet.google.com/alphacare-session';
+      const scheduledDateTime = buildMeetingIso(meetingDate, currentMeetingTime);
+      const requestedMins = parseMeetingMinutes(currentMeetingTime);
 
-      // 1. Insert into appointments table and AsyncStorage
+      // Client-side overlap guard against known booked slots & chat invites
+      const bookedConflict = (chatMeetingAvail.booked_slots || []).find((b) => {
+        const bMins = parseMeetingMinutes(b.time);
+        return requestedMins !== null && bMins !== null && Math.abs(requestedMins - bMins) < 60;
+      });
+      if (bookedConflict) {
+        const conflictMsg = `Time overlap! ${meetingDate} at ${bookedConflict.time} is already booked (${bookedConflict.childName}). Please select an open time slot.`;
+        if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(conflictMsg);
+        else Alert.alert('Time Overlap', conflictMsg);
+        setIsSchedulingMeeting(false);
+        return;
+      }
+
+      const meetingMsg = {
+        id: 'meet_' + Date.now(),
+        counselor_id: targetCounselor.id || currentUser?.id,
+        child_id: childId,
+        sender_id: currentUser?.id,
+        sender_role: userRole,
+        message_type: 'meeting_invite',
+        message: `🗓️ Counselor arranged a session for you: ${currentMeetingTopic}`,
+        metadata: {
+          topic: currentMeetingTopic,
+          date: meetingDate,
+          time: currentMeetingTime,
+          link: currentMeetingLink
+        },
+        created_at: new Date().toISOString()
+      };
+
+      const localToken = await getLocalAuthToken();
+      const token = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+
+      // Validate & persist on backend FIRST so 409 overlaps abort before local save
+      if (token) {
+        try {
+          const beRes = await fetch(`${getApiHost()}/api/counselor-chat/messages`, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(meetingMsg)
+          });
+          const beJson = await beRes.json().catch(() => null);
+          if (!beRes.ok) {
+            const errMsg = beJson?.error || 'Could not schedule meeting due to a time conflict.';
+            if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(errMsg);
+            else Alert.alert('Schedule Conflict', errMsg);
+            fetchChatMeetingAvailability(meetingDate);
+            setIsSchedulingMeeting(false);
+            return;
+          }
+        } catch (beErr) { }
+      }
+
+      // Insert into appointments local & Supabase cache
       const aptRecord = {
         id: 'apt_' + Date.now(),
         child_id: childId,
         childName: resolvedChildName,
         counselor_id: targetCounselor.id || currentUser?.id,
+        preferred_date: meetingDate,
+        preferred_time: currentMeetingTime,
         scheduled_at: scheduledDateTime,
         status: 'Confirmed',
         notes: `${currentMeetingTopic} at ${currentMeetingTime}. Link: ${currentMeetingLink}`
@@ -869,43 +1181,9 @@ export const CounselorChatScreen = ({ navigation, route }) => {
         console.log('Appointments table insert note:', aptErr);
       }
 
-      // 2. Post meeting card message in chat
-      const meetingMsg = {
-        id: 'meet_' + Date.now(),
-        counselor_id: targetCounselor.id || currentUser?.id,
-        child_id: childId,
-        sender_id: currentUser?.id,
-        sender_role: userRole,
-        message_type: 'meeting_invite',
-        message: `🗓️ Counselor arranged a session for you: ${currentMeetingTopic}`,
-        metadata: {
-          topic: currentMeetingTopic,
-          date: meetingDate,
-          time: currentMeetingTime,
-          link: currentMeetingLink
-        },
-        created_at: new Date().toISOString()
-      };
-
       const updated = [...messages, meetingMsg];
       setMessages(updated);
       await saveMessagesAcrossKeys(updated, null, meetingMsg.counselor_id, meetingMsg.child_id);
-
-      const localToken = await getLocalAuthToken();
-      const token = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
-
-      if (token) {
-        try {
-          await fetch(`${getApiHost()}/api/counselor-chat/messages`, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${token}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(meetingMsg)
-          });
-        } catch (beErr) { }
-      }
 
       try {
         if (!localToken && /^[0-9a-f-]{36}$/i.test(String(meetingMsg.counselor_id || '')) && /^[0-9a-f-]{36}$/i.test(String(meetingMsg.child_id || ''))) {
@@ -1082,6 +1360,15 @@ export const CounselorChatScreen = ({ navigation, route }) => {
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <LanguageDropdown variant="compact" />
+                    {!isShowingDirectory && !isSplitDesktop && (
+                      <TouchableOpacity
+                        style={styles.mobileMeetingsPillBtn}
+                        onPress={() => setIsMeetingsModalVisible(true)}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.mobileMeetingsPillText}>📅 {scheduledMeetings.length}</Text>
+                      </TouchableOpacity>
+                    )}
                     {userRole === 'counselor' ? (
                       <TouchableOpacity
                         style={styles.scheduleBtn}
@@ -1226,7 +1513,9 @@ export const CounselorChatScreen = ({ navigation, route }) => {
               )}
             </ScrollView>
           ) : (
-            <>
+            <View style={isSplitDesktop ? styles.chatSplitRow : styles.chatColumn}>
+              {/* LEFT / MAIN CHAT COLUMN */}
+              <View style={styles.chatColumn}>
               {/* COUNSELOR QUICK PROFILE BANNER (Visible for Student) */}
               {userRole === 'child' && (
                 <View style={styles.profileBanner}>
@@ -1424,6 +1713,7 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                     }
 
                     if (msg.message_type === 'meeting_invite' || parsedMeta.date) {
+                      const mState = getMeetingScheduleState(parsedMeta.date, parsedMeta.time);
                       return (
                         <View key={msg.id || idx} style={styles.meetingCardBubble}>
                           <View style={styles.meetingCardHeader}>
@@ -1432,8 +1722,8 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                               <Text style={styles.meetingCardTitle}>{parsedMeta.topic || t('counselorChat.sessionScheduled', 'Counseling Session Scheduled')}</Text>
                               <Text style={styles.meetingCardSub}>{t('counselorChat.guidedConsultation', 'One-on-One Guided Consultation')}</Text>
                             </View>
-                            <View style={styles.confirmedPill}>
-                              <Text style={styles.confirmedPillText}>{t('counselorChat.confirmed', 'Confirmed')}</Text>
+                            <View style={[styles.confirmedPill, mState.phase === 'completed' && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' }]}>
+                              <Text style={[styles.confirmedPillText, mState.phase === 'completed' && { color: '#475569' }]}>{mState.badgeLabel}</Text>
                             </View>
                           </View>
 
@@ -1444,29 +1734,20 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                             <Text style={styles.meetingDetailRow}>
                               ⏰ <Text style={{ fontWeight: '800' }}>{t('counselorChat.timeLabel', 'Time:')}</Text> {parsedMeta.time || '11:00 AM'}
                             </Text>
-                            {parsedMeta.link ? (
+                            {parsedMeta.link && mState.canJoin ? (
                               <TouchableOpacity
                                 style={{ backgroundColor: '#2563EB', paddingVertical: 11, paddingHorizontal: 18, borderRadius: 10, marginTop: 12, alignItems: 'center' }}
-                                onPress={() => {
-                                  let rawLink = (parsedMeta.link || '').trim();
-                                  let finalUrl = rawLink;
-
-                                  // Google Meet expects format meet.google.com/xxx-yyyy-zzz. Custom names like /alphacare-session trigger "Invalid video call name".
-                                  // If invalid meet link detected, open secure Jitsi free instant meeting room:
-                                  if (!rawLink || rawLink.includes('alphacare-session') || !rawLink.startsWith('http')) {
-                                    finalUrl = 'https://meet.jit.si/AlphaCare-Counseling-Session';
-                                  }
-
-                                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                                    window.open(finalUrl, '_blank', 'noopener,noreferrer');
-                                  } else {
-                                    Alert.alert('Join Meeting', `Opening consultation meeting room:\n${finalUrl}`);
-                                  }
-                                }}
+                                onPress={() => openMeetingLink(parsedMeta.link)}
                               >
-                                <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>{t('counselorChat.joinVideoCall', '📹 Join Video Call Now')}</Text>
+                                <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>{mState.actionLabel}</Text>
                               </TouchableOpacity>
-                            ) : null}
+                            ) : (
+                              <View style={[mState.phase === 'completed' ? styles.meetingPastNoteBox : styles.meetingLockedNoteBox, { marginTop: 10 }]}>
+                                <Text style={mState.phase === 'completed' ? styles.meetingPastNoteText : styles.meetingLockedNoteText}>
+                                  {mState.actionLabel}
+                                </Text>
+                              </View>
+                            )}
                           </View>
 
                           <Text style={styles.meetingCardFooter}>
@@ -1531,10 +1812,92 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                   )}
                 </TouchableOpacity>
               </View>
+              </View>
 
+              {/* RIGHT SIDE PANEL: MEETINGS DATE & TIME SCHEDULE (Desktop Split) */}
+              {isSplitDesktop && (
+                <View style={styles.meetingsSidePanel}>
+                  <View style={styles.meetingsSideHeader}>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <AppIcon name="calendar" size={16} color="#6E56D6" strokeWidth={2.2} />
+                        <Text style={styles.meetingsSideTitle}>Meetings History</Text>
+                        <View style={styles.meetingsCountBadge}>
+                          <Text style={styles.meetingsCountBadgeText}>{scheduledMeetings.length}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.meetingsSideSub} numberOfLines={1}>
+                        Date & time schedule with {otherPersonName}
+                      </Text>
+                    </View>
+                    {userRole === 'counselor' && (
+                      <TouchableOpacity
+                        style={styles.meetingsMiniAddBtn}
+                        onPress={() => setIsMeetingModalVisible(true)}
+                      >
+                        <Text style={styles.meetingsMiniAddText}>+ New</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
 
-            </>
+                  <ScrollView style={styles.meetingsSideScroll} contentContainerStyle={styles.meetingsSideList}>
+                    {scheduledMeetings.length === 0 ? (
+                      <View style={styles.meetingsEmptyCard}>
+                        <Text style={{ fontSize: 28, marginBottom: 6 }}>🗓️</Text>
+                        <Text style={styles.meetingsEmptyTitle}>No meetings scheduled yet</Text>
+                        <Text style={styles.meetingsEmptySub}>
+                          {userRole === 'counselor'
+                            ? 'Arrange a 1-on-1 session to track upcoming and past meeting dates & times here.'
+                            : 'Scheduled video meetings with your counselor will appear here with exact date & time.'}
+                        </Text>
+                        {userRole === 'counselor' && (
+                          <TouchableOpacity
+                            style={styles.meetingsEmptyBtn}
+                            onPress={() => setIsMeetingModalVisible(true)}
+                          >
+                            <Text style={styles.meetingsEmptyBtnText}>+ Arrange Meeting</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    ) : (
+                      scheduledMeetings.map((item) => renderMeetingSideCard(item))
+                    )}
+                  </ScrollView>
+                </View>
+              )}
+            </View>
           )}
+
+          {/* MOBILE MEETINGS SCHEDULE MODAL */}
+          <Modal
+            visible={isMeetingsModalVisible}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setIsMeetingsModalVisible(false)}
+          >
+            <View style={styles.modalOverlay}>
+              <View style={styles.modalBox}>
+                <View style={styles.modalHeader}>
+                  <View>
+                    <Text style={styles.modalTitle}>📅 Meetings History ({scheduledMeetings.length})</Text>
+                    <Text style={styles.modalSub}>Scheduled sessions with {otherPersonName}</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setIsMeetingsModalVisible(false)}>
+                    <Text style={styles.modalClose}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+                <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+                  {scheduledMeetings.length === 0 ? (
+                    <Text style={{ color: '#64748B', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
+                      No meetings scheduled yet.
+                    </Text>
+                  ) : (
+                    scheduledMeetings.map((item) => renderMeetingSideCard(item))
+                  )}
+                </ScrollView>
+              </View>
+            </View>
+          </Modal>
 
           {/* ARRANGE MEETING MODAL (FOR COUNSELOR) */}
           <Modal
@@ -1588,7 +1951,37 @@ export const CounselorChatScreen = ({ navigation, route }) => {
                     onClose={() => setShowDatePicker(false)}
                   />
 
-                  <Text style={styles.formLabel}>{t('counselorChat.timeField', 'Time')}</Text>
+                  <Text style={styles.formLabel}>{t('counselorChat.timeField', 'Time (Conflict-Protected Slots)')}</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {(chatMeetingAvail.free_slots.length > 0 ? chatMeetingAvail.free_slots : ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM']).map((slot) => {
+                      const isBooked = (chatMeetingAvail.booked_slots || []).some((b) => {
+                        const bMin = parseMeetingMinutes(b.time);
+                        const sMin = parseMeetingMinutes(slot);
+                        return bMin !== null && sMin !== null && Math.abs(bMin - sMin) < 60;
+                      });
+                      const selected = !isBooked && meetingTime === slot;
+                      return (
+                        <TouchableOpacity
+                          key={slot}
+                          disabled={isBooked}
+                          onPress={() => setMeetingTime(slot)}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: isBooked ? '#FCA5A5' : selected ? '#16A34A' : '#CBD5E1',
+                            backgroundColor: isBooked ? '#FEF2F2' : selected ? '#DCFCE7' : '#F8FAFC',
+                            opacity: isBooked ? 0.75 : 1,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: isBooked ? '#B91C1C' : selected ? '#15803D' : '#475569' }}>
+                            {isBooked ? `🔒 ${slot} (Booked)` : slot}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
                   <TextInput
                     style={styles.formInput}
                     value={meetingTime}
@@ -2225,7 +2618,261 @@ const styles = StyleSheet.create({
   messagesContainer: {
     padding: 16,
     paddingBottom: 24,
-    gap: 12
+    gap: 12,
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+  },
+  chatSplitRow: {
+    flex: 1,
+    flexDirection: 'row',
+    minHeight: 0,
+  },
+  chatColumn: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+  },
+  mobileMeetingsPillBtn: {
+    backgroundColor: '#EDE9FE',
+    borderWidth: 1,
+    borderColor: '#C4B5FD',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  mobileMeetingsPillText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#5B21B6',
+  },
+  meetingsSidePanel: {
+    width: 330,
+    backgroundColor: '#FFFFFF',
+    borderLeftWidth: 1,
+    borderLeftColor: '#E2E8F0',
+    flexDirection: 'column',
+  },
+  meetingsSideHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    backgroundColor: '#FAF5FF',
+  },
+  meetingsSideTitle: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: '#1E1B4B',
+  },
+  meetingsCountBadge: {
+    backgroundColor: '#6E56D6',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  meetingsCountBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  meetingsSideSub: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  meetingsMiniAddBtn: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  meetingsMiniAddText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  meetingsSideScroll: {
+    flex: 1,
+  },
+  meetingsSideList: {
+    padding: 14,
+    gap: 12,
+  },
+  meetingsEmptyCard: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 18,
+    alignItems: 'center',
+  },
+  meetingsEmptyTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E293B',
+  },
+  meetingsEmptySub: {
+    fontSize: 11.5,
+    color: '#64748B',
+    textAlign: 'center',
+    marginTop: 4,
+    lineHeight: 17,
+  },
+  meetingsEmptyBtn: {
+    marginTop: 12,
+    backgroundColor: '#6E56D6',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  meetingsEmptyBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  meetingSideCard: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#DDD6FE',
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+    shadowColor: '#6E56D6',
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 1,
+  },
+  meetingSideTopRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  meetingDateChip: {
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  meetingDateChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#5B21B6',
+  },
+  meetingTimeChip: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  meetingTimeChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  meetingSideTopic: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E1B4B',
+  },
+  meetingSideMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  meetingSideBy: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  meetingSideStatusPill: {
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  meetingSideStatusText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#047857',
+  },
+  meetingSideJoinBtn: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  meetingSideJoinBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  meetingSideCardPast: {
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    opacity: 0.9,
+  },
+  meetingStatusCompletedPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  meetingStatusCompletedText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#475569',
+  },
+  meetingStatusLivePill: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#4ADE80',
+  },
+  meetingStatusLiveText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#166534',
+  },
+  meetingPastNoteBox: {
+    backgroundColor: '#F1F5F9',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  meetingPastNoteText: {
+    color: '#64748B',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  meetingLockedNoteBox: {
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  meetingLockedNoteText: {
+    color: '#5B21B6',
+    fontSize: 11.5,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   loadingContainer: {
     paddingVertical: 50,

@@ -46,7 +46,7 @@ const MIC_LANGUAGE_CHOICES = [
   { code: 'mr', label: 'मराठी' },
 ];
 
-export const FloatingGuideAssistant = ({ currentRouteName = 'Home' }) => {
+export const FloatingGuideAssistant = ({ currentRouteName = 'Home', currentRouteParams = {}, navRoutes = [] }) => {
   const { i18n } = useTranslation();
   const appLang = (i18n.language || 'en').slice(0, 2);
 
@@ -183,40 +183,167 @@ export const FloatingGuideAssistant = ({ currentRouteName = 'Home' }) => {
       }
     };
 
-    const decodeTokenName = (jwtToken) => {
+    const decodeTokenPayload = (jwtToken) => {
       try {
         const parts = String(jwtToken || '').split('.');
-        if (parts.length !== 3 || typeof atob !== 'function') return '';
+        if (parts.length !== 3 || typeof atob !== 'function') return null;
         const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-        const payload = JSON.parse(decodeURIComponent(escape(atob(b64))));
-        return payload?.name || '';
+        return JSON.parse(decodeURIComponent(escape(atob(b64))));
       } catch (e) {
-        return '';
+        return null;
       }
     };
 
-    const candidates = [];
-    if (currentRouteName === 'CounselorDashboard') {
-      candidates.push(await readKey('@alphacare_counselor_name'));
-    } else if (currentRouteName === 'ParentDashboard') {
-      candidates.push(await readKey('@alphacare_parent_name'));
+    const route = String(currentRouteName || 'Home');
+    const authRoutes = new Set(['Splash', 'Welcome', 'RoleSelection', 'Login', 'RoleAuth', 'ChildRegistration', 'StaffLogin']);
+    if (authRoutes.has(route)) {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.__ALPHACARE_ACTIVE_PORTAL_USER__ = null;
+      }
+      return 'Friend';
     }
 
-    const token = await readKey('@alphacare_auth_token');
-    if (token) candidates.push(decodeTokenName(token));
-    candidates.push(await readKey('@alphacare_active_user_name'));
-    candidates.push(await readKey('@alphacare_user_full_name'));
+    const portalRole =
+      route === 'CounselorDashboard' ? 'counselor'
+      : route === 'ParentDashboard' ? 'parent'
+      : route === 'AdminDashboard' ? 'admin'
+      : route === 'CounselorChat'
+        ? (String(currentRouteParams?.currentRole || '').toLowerCase() === 'counselor' ? 'counselor' : 'child')
+        : 'child';
+
+    // Strict in-tab screen-synced identity (set by the active tab's rendered Sidebar/Dashboard)
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.__ALPHACARE_ACTIVE_PORTAL_USER__) {
+      const activePortalUser = window.__ALPHACARE_ACTIVE_PORTAL_USER__;
+      if (activePortalUser?.role === portalRole && !isGenericGuideName(activePortalUser.name)) {
+        return String(activePortalUser.name).trim();
+      }
+    }
+
+    const readSessionKey = (key) => {
+      try {
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          return window.sessionStorage.getItem(key) || '';
+        }
+      } catch (e) { }
+      return '';
+    };
+
+    const resolveFromNavStack = (targetRole) => {
+      try {
+        let stack = Array.isArray(navRoutes) && navRoutes.length > 0 ? navRoutes : [];
+        if (stack.length === 0 && Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          const saved = window.sessionStorage.getItem('@alphacare_nav_state_v1');
+          const parsed = saved ? JSON.parse(saved) : null;
+          if (Array.isArray(parsed?.routes)) stack = parsed.routes;
+        }
+        const entries = [{ name: route, params: currentRouteParams || {} }, ...[...stack].reverse()];
+        for (const r of entries) {
+          const p = r?.params || {};
+          if (targetRole === 'counselor') {
+            if (r?.name === 'CounselorDashboard' || p.currentRole === 'counselor') {
+              const cn = p.counselorName || p.fullName || p.name;
+              if (!isGenericGuideName(cn)) return String(cn).trim();
+            }
+          } else if (targetRole === 'parent') {
+            if (r?.name === 'ParentDashboard' || p.currentRole === 'parent') {
+              const pn = p.parentName || p.name;
+              if (!isGenericGuideName(pn)) return String(pn).trim();
+            }
+          } else if (targetRole === 'child') {
+            const isChildRoute = r?.name && !new Set(['CounselorDashboard', 'ParentDashboard', 'AdminDashboard', 'RoleSelection', 'Login', 'RoleAuth', 'StaffLogin', 'ChildRegistration', 'Splash', 'Welcome']).has(r.name);
+            if (isChildRoute && p.currentRole !== 'counselor' && p.currentRole !== 'parent') {
+              const uid = p.userId || p.childId;
+              const ch = p.childName || (r?.name === 'ChildDashboard' ? p.name : '');
+              if (!isGenericGuideName(ch)) return String(ch).trim();
+              if (uid) {
+                const scopedNick = readSessionKey(`@alphacare_child_nickname_${uid}`);
+                if (!isGenericGuideName(scopedNick)) return scopedNick.trim();
+              }
+            }
+          }
+        }
+      } catch (e) { }
+      return '';
+    };
+
+    const resolveFromToken = async (rawTok, expectedRole = null) => {
+      const payload = rawTok ? decodeTokenPayload(rawTok) : null;
+      if (!payload) return '';
+      const tokRole = String(payload.role || '').toLowerCase();
+      if (expectedRole && tokRole && tokRole !== expectedRole && tokRole !== 'admin') return '';
+      if (tokRole === 'child' && payload.sub) {
+        const nick = readSessionKey(`@alphacare_child_nickname_${payload.sub}`) || await readKey(`@alphacare_child_nickname_${payload.sub}`);
+        if (!isGenericGuideName(nick)) return nick.trim();
+      }
+      return payload.name || payload.username || '';
+    };
+
+    const resolveFromTokenKey = async (tokKey, expectedRole = null) => {
+      const tok = await readKey(tokKey);
+      return resolveFromToken(tok, expectedRole);
+    };
+
+    const candidates = [];
+    if (route === 'CounselorDashboard') {
+      candidates.push(resolveFromNavStack('counselor'));
+      candidates.push(readSessionKey('@alphacare_tab_counselor_name'));
+      candidates.push(await resolveFromToken(readSessionKey('@alphacare_tab_auth_token_counselor'), 'counselor'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token_counselor', 'counselor'));
+      candidates.push(await readKey('@alphacare_counselor_name'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token', 'counselor'));
+    } else if (route === 'ParentDashboard') {
+      candidates.push(resolveFromNavStack('parent'));
+      candidates.push(readSessionKey('@alphacare_tab_parent_name'));
+      candidates.push(await resolveFromToken(readSessionKey('@alphacare_tab_auth_token_parent'), 'parent'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token_parent', 'parent'));
+      candidates.push(await readKey('@alphacare_parent_name'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token', 'parent'));
+    } else if (route === 'AdminDashboard') {
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token_admin', 'admin'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token', 'admin'));
+    } else if (route === 'CounselorChat') {
+      const chatRole = String(currentRouteParams?.currentRole || readSessionKey('@alphacare_tab_role') || await readKey('@alphacare_user_role') || '').toLowerCase();
+      if (chatRole === 'counselor') {
+        candidates.push(resolveFromNavStack('counselor'));
+        candidates.push(readSessionKey('@alphacare_tab_counselor_name'));
+        candidates.push(await resolveFromTokenKey('@alphacare_auth_token_counselor', 'counselor'));
+        candidates.push(await readKey('@alphacare_counselor_name'));
+      } else {
+        candidates.push(resolveFromNavStack('child'));
+        candidates.push(readSessionKey('@alphacare_tab_child_name'));
+        candidates.push(await resolveFromToken(readSessionKey('@alphacare_tab_auth_token_child'), 'child'));
+        candidates.push(await resolveFromTokenKey('@alphacare_auth_token_child', 'child'));
+        candidates.push(await readKey('@alphacare_child_name'));
+        candidates.push(await resolveFromTokenKey('@alphacare_auth_token', 'child'));
+      }
+    } else {
+      // All Child Portal routes: prioritize strictly per-tab identity (sessionStorage & tab nav stack) over shared localStorage
+      candidates.push(resolveFromNavStack('child'));
+      candidates.push(readSessionKey('@alphacare_tab_child_name'));
+      candidates.push(await resolveFromToken(readSessionKey('@alphacare_tab_auth_token_child'), 'child'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token_child', 'child'));
+      candidates.push(await readKey('@alphacare_child_name'));
+      candidates.push(await resolveFromTokenKey('@alphacare_auth_token', 'child'));
+    }
 
     const picked = candidates.find((c) => !isGenericGuideName(c));
     return picked ? picked.trim() : 'Friend';
   };
 
-  // Load user name whenever route changes or modal opens, + run natural idle breathing, blinking & floating ring when open
+  // Load user name whenever route changes or active portal screen broadcasts user change
   useEffect(() => {
     (async () => {
       const resolved = await resolveActiveGuideUserName();
       setUserName(resolved);
     })();
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const onActiveUserChanged = async () => {
+        const updated = await resolveActiveGuideUserName();
+        setUserName(updated);
+      };
+      window.addEventListener('alphacare_active_user_changed', onActiveUserChanged);
+      return () => window.removeEventListener('alphacare_active_user_changed', onActiveUserChanged);
+    }
   }, [isOpen, currentRouteName]);
 
   useEffect(() => {
@@ -553,7 +680,11 @@ export const FloatingGuideAssistant = ({ currentRouteName = 'Home' }) => {
 
     try {
       if (recognitionRef.current) {
-        try { recognitionRef.current.abort(); } catch (e) { }
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.abort();
+        } catch (e) { }
       }
       const recognition = new SpeechRecognition();
       recognitionRef.current = recognition;
@@ -576,7 +707,7 @@ export const FloatingGuideAssistant = ({ currentRouteName = 'Home' }) => {
         setIsListening(false);
         if (event.error === 'not-allowed' || event.error === 'permission-denied') {
           setStatusNotice('Allow microphone access in your browser to speak.');
-        } else if (event.error !== 'no-speech') {
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
           setStatusNotice(`Mic note: ${event.error}`);
         }
       };

@@ -71,7 +71,7 @@ function getSecret() {
 
 function generateToken(payload, expiresInOverride = null) {
   const secret = getSecret();
-  const expiresInSetting = expiresInOverride || process.env.JWT_EXPIRES_IN || '1h';
+  const expiresInSetting = expiresInOverride || process.env.JWT_EXPIRES_IN || '7d';
   const durationMs = parseDurationToMs(expiresInSetting);
 
   const nowSec = Math.floor(Date.now() / 1000);

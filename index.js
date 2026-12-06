@@ -121,12 +121,14 @@ const getInitialNavState = () => {
 
 function App() {
   const [initialState] = React.useState(getInitialNavState);
-  const [currentRouteName, setCurrentRouteName] = React.useState(() => {
-    const routes = initialState?.routes;
-    if (Array.isArray(routes) && routes.length > 0) {
-      return routes[initialState.index ?? routes.length - 1]?.name || 'Splash';
-    }
-    return 'Splash';
+  const [navStateInfo, setNavStateInfo] = React.useState(() => {
+    const routes = Array.isArray(initialState?.routes) ? initialState.routes : [];
+    const active = routes.length > 0 ? routes[initialState.index ?? routes.length - 1] : null;
+    return {
+      routeName: active?.name || 'Splash',
+      routeParams: active?.params || {},
+      routes,
+    };
   });
 
   return (
@@ -138,7 +140,11 @@ function App() {
             const routes = state.routes || [];
             const activeRoute = routes[state.index ?? routes.length - 1];
             if (activeRoute?.name) {
-              setCurrentRouteName(activeRoute.name);
+              setNavStateInfo({
+                routeName: activeRoute.name,
+                routeParams: activeRoute.params || {},
+                routes,
+              });
             }
             if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
               try {
@@ -152,7 +158,11 @@ function App() {
       >
         <AppNavigator />
       </NavigationContainer>
-      <FloatingGuideAssistant currentRouteName={currentRouteName} />
+      <FloatingGuideAssistant
+        currentRouteName={navStateInfo.routeName}
+        currentRouteParams={navStateInfo.routeParams}
+        navRoutes={navStateInfo.routes}
+      />
       <Toast />
     </View>
   );

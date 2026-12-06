@@ -295,9 +295,14 @@ export const LoginScreen = ({ navigation, route }) => {
               if (blData.token) {
                 await AsyncStorage.setItem('@alphacare_auth_token', blData.token);
                 await AsyncStorage.setItem('@alphacare_auth_token_child', blData.token);
-                if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-                  window.localStorage.setItem('@alphacare_auth_token', blData.token);
-                  window.localStorage.setItem('@alphacare_auth_token_child', blData.token);
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                  if (window.localStorage) {
+                    window.localStorage.setItem('@alphacare_auth_token', blData.token);
+                    window.localStorage.setItem('@alphacare_auth_token_child', blData.token);
+                  }
+                  if (window.sessionStorage) {
+                    window.sessionStorage.setItem('@alphacare_tab_auth_token_child', blData.token);
+                  }
                 }
               }
             } else if (blData?.reason_code) {
@@ -369,24 +374,45 @@ export const LoginScreen = ({ navigation, route }) => {
       const childName = candidateNames.find((n) => !isGenericName(n)) || cleanUsername;
       const resolvedUsername = authUser.username || userMeta.username || cleanUsername;
 
+      // Clear any unscoped single-user caches from an earlier child account
+      for (const staleKey of ['@alphacare_linked_counselor', '@alphacare_last_shared_report', '@alphacare_latest_assessment', 'alphacare_current_user']) {
+        await AsyncStorage.removeItem(staleKey).catch(() => {});
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          try { window.localStorage.removeItem(staleKey); } catch (e) {}
+        }
+      }
+
       await AsyncStorage.setItem('@alphacare_active_user_name', childName);
+      await AsyncStorage.setItem('@alphacare_child_name', childName);
       if (authUser.email) {
         await AsyncStorage.setItem('@alphacare_active_user_email', authUser.email);
+        await AsyncStorage.setItem('@alphacare_child_email', authUser.email);
       }
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem('@alphacare_active_user_name', childName);
-        if (authUser.email) {
-          window.localStorage.setItem('@alphacare_active_user_email', authUser.email);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        if (window.localStorage) {
+          window.localStorage.setItem('@alphacare_active_user_name', childName);
+          window.localStorage.setItem('@alphacare_child_name', childName);
+          if (authUser.email) {
+            window.localStorage.setItem('@alphacare_active_user_email', authUser.email);
+            window.localStorage.setItem('@alphacare_child_email', authUser.email);
+          }
+        }
+        if (window.sessionStorage) {
+          window.sessionStorage.setItem('@alphacare_tab_child_name', childName);
+          window.sessionStorage.setItem('@alphacare_tab_child_id', String(authUser.id || ''));
         }
       }
       try {
         const existingProfileRaw = await AsyncStorage.getItem('@alphacare_child_profile_settings');
         const existingProfile = existingProfileRaw ? JSON.parse(existingProfileRaw) : {};
-        const sameEmail = !existingProfile?.email || !authUser.email || existingProfile.email.toLowerCase() === authUser.email.toLowerCase();
+        const sameId = existingProfile?.userId && String(existingProfile.userId) === String(authUser.id);
+        const sameEmail = existingProfile?.email && authUser.email && existingProfile.email.toLowerCase() === authUser.email.toLowerCase();
+        const isSameAccount = sameId || sameEmail;
         const mergedProfile = {
-          ...(sameEmail ? existingProfile : {}),
-          email: authUser.email || existingProfile?.email || '',
-          name: (sameEmail && !isGenericName(existingProfile?.name)) ? existingProfile.name : childName,
+          ...(isSameAccount ? existingProfile : {}),
+          userId: authUser.id,
+          email: authUser.email || (isSameAccount ? existingProfile?.email : '') || '',
+          name: (isSameAccount && !isGenericName(existingProfile?.name)) ? existingProfile.name : childName,
           ...(savedAvatar ? { avatar: savedAvatar } : {}),
         };
         await AsyncStorage.setItem('@alphacare_child_profile_settings', JSON.stringify(mergedProfile));
@@ -549,12 +575,26 @@ export const LoginScreen = ({ navigation, route }) => {
       if (resData.token) {
         await AsyncStorage.setItem('@alphacare_auth_token', resData.token);
         await AsyncStorage.setItem('@alphacare_auth_token_child', resData.token);
-        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('@alphacare_auth_token', resData.token);
-          window.localStorage.setItem('@alphacare_auth_token_child', resData.token);
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+          if (window.localStorage) {
+            window.localStorage.setItem('@alphacare_auth_token', resData.token);
+            window.localStorage.setItem('@alphacare_auth_token_child', resData.token);
+          }
+          if (window.sessionStorage) {
+            window.sessionStorage.setItem('@alphacare_tab_auth_token_child', resData.token);
+            window.sessionStorage.setItem('@alphacare_tab_child_name', cleanName);
+            window.sessionStorage.setItem('@alphacare_tab_child_id', String(resData.user?.id || ''));
+          }
+          window.__ALPHACARE_ACTIVE_PORTAL_USER__ = { role: 'child', name: cleanName };
         }
       }
       await storeUserRole('child');
+      for (const staleKey of ['@alphacare_linked_counselor', '@alphacare_last_shared_report', '@alphacare_latest_assessment', '@alphacare_child_profile_settings', 'alphacare_current_user']) {
+        await AsyncStorage.removeItem(staleKey).catch(() => {});
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          try { window.localStorage.removeItem(staleKey); } catch (e) {}
+        }
+      }
       await AsyncStorage.setItem('@alphacare_active_user_name', cleanName);
       await AsyncStorage.setItem('@alphacare_active_user_email', cleanEmail);
       await AsyncStorage.setItem('@alphacare_child_name', cleanName);

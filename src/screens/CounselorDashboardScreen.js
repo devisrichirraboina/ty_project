@@ -33,8 +33,25 @@ export const CounselorDashboardScreen = ({ navigation }) => {
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
 
   // Active Tab
-  // 'overview' | 'assigned' | 'risk_cases' | 'sessions' | 'appointments' | 'recommendations' | 'reports'
+  // 'overview' | 'assigned' | 'risk_cases' | 'sessions' | 'appointments' | 'availability' | 'recommendations' | 'reports'
   const [activeTab, setActiveTab] = useState('overview');
+
+  // Daily Availability & Slot Management
+  const STANDARD_COUNSELOR_SLOTS = ['09:00 AM', '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM', '05:00 PM', '06:00 PM'];
+  const getLocalTodayDateKey = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const [availDate, setAvailDate] = useState(getLocalTodayDateKey);
+  const [availSlots, setAvailSlots] = useState(['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM']);
+  const [availIsOff, setAvailIsOff] = useState(false);
+  const [availBookedSlots, setAvailBookedSlots] = useState([]);
+  const [availTodayConfirmed, setAvailTodayConfirmed] = useState(false);
+  const [availHasOverride, setAvailHasOverride] = useState(false);
+  const [availCustomTime, setAvailCustomTime] = useState('');
+  const [availLoading, setAvailLoading] = useState(false);
+  const [availSaving, setAvailSaving] = useState(false);
+  const [rescheduleAptId, setRescheduleAptId] = useState(null);
 
   // Counselor profile & state
   const [counselorUser, setCounselorUser] = useState(null);
@@ -112,7 +129,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
     initScreen();
   }, []);
 
-  const fetchCounselorUnreadNotifs = async () => {
+  const getCounselorAuthToken = async () => {
     try {
       let token = await AsyncStorage.getItem('@alphacare_auth_token_counselor');
       if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -128,6 +145,15 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         const { data: { session } } = await supabase.auth.getSession();
         token = session?.access_token;
       }
+      return token || null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const fetchCounselorUnreadNotifs = async () => {
+    try {
+      const token = await getCounselorAuthToken();
       if (!token) return;
       const apiHost = getApiHost();
 
@@ -311,6 +337,10 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         qualification: cProfile?.qualification || 'Child Psychologist',
         specialization: cProfile?.specialization || 'Adolescent Mood & Stress Interventions'
       });
+      if (resolvedCounselorName && Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.__ALPHACARE_ACTIVE_PORTAL_USER__ = { role: 'counselor', name: resolvedCounselorName };
+        window.dispatchEvent(new CustomEvent('alphacare_active_user_changed', { detail: { role: 'counselor', name: resolvedCounselorName } }));
+      }
 
       // Fetch assigned children mapping
       let assignments = [];
@@ -493,20 +523,48 @@ export const CounselorDashboardScreen = ({ navigation }) => {
 
       setActiveAlerts(mappedAlerts);
 
-      // Fetch Appointments involving this counselor
-      const { data: appointmentsData } = await supabase
-        .from('appointments')
-        .select('*')
-        .eq('counselor_id', user.id)
-        .order('scheduled_at', { ascending: true });
+      // Fetch Appointments involving this counselor (Backend /api/appointments + Supabase + local fallback)
+      let mappedAppointments = [];
+      try {
+        const cToken = await getCounselorAuthToken();
+        if (cToken) {
+          const aptRes = await fetch(`${getApiHost()}/api/appointments`, {
+            headers: { 'Authorization': `Bearer ${cToken}` }
+          });
+          if (aptRes.ok) {
+            const aptJson = await aptRes.json();
+            if (Array.isArray(aptJson?.appointments)) {
+              aptJson.appointments.forEach((apt) => {
+                const child = profiles.find(p => String(p.user_id) === String(apt.child_id));
+                mappedAppointments.push({
+                  ...apt,
+                  childName: apt.childName || (child ? child.name : 'Student')
+                });
+              });
+            }
+          }
+        }
+      } catch (beAptErr) {
+        console.log('Backend appointments load note:', beAptErr.message);
+      }
 
-      let mappedAppointments = (appointmentsData || []).map(apt => {
-        const child = profiles.find(p => p.user_id === apt.child_id);
-        return {
-          ...apt,
-          childName: child ? child.name : 'Patient'
-        };
-      });
+      try {
+        const { data: appointmentsData } = await supabase
+          .from('appointments')
+          .select('*')
+          .eq('counselor_id', user.id)
+          .order('scheduled_at', { ascending: true });
+
+        (appointmentsData || []).forEach(apt => {
+          if (!mappedAppointments.some(m => String(m.id) === String(apt.id))) {
+            const child = profiles.find(p => p.user_id === apt.child_id);
+            mappedAppointments.push({
+              ...apt,
+              childName: child ? child.name : 'Patient'
+            });
+          }
+        });
+      } catch (sbAptErr) { }
 
       // Merge appointments from AsyncStorage strictly for this counselor
       try {
@@ -537,6 +595,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
       }
 
       setAppointments(mappedAppointments);
+      fetchCounselorAvailability(availDate);
 
       // Fetch Sessions logged by this counselor
       let mappedSessions = [];
@@ -972,23 +1031,262 @@ export const CounselorDashboardScreen = ({ navigation }) => {
     }
   };
 
-  // Appointment Actions (Confirm, Reschedule, Complete, Cancel)
-  const handleUpdateAppointment = async (appointmentId, newStatus) => {
+  const parseSlotMinutes = (timeStr) => {
+    if (!timeStr) return null;
+    const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+    if (!m) return null;
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const mer = (m[3] || '').toUpperCase();
+    if (mer === 'PM' && h < 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  };
+
+  const normalizeSlotLabel = (timeStr) => {
+    const mins = parseSlotMinutes(timeStr);
+    if (mins === null) return '';
+    const h24 = Math.floor(mins / 60);
+    const m = mins % 60;
+    const mer = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${mer}`;
+  };
+
+  const fetchCounselorAvailability = async (dateKey = availDate) => {
+    setAvailLoading(true);
     try {
-      // 1. Update Supabase if valid DB record
-      try {
-        await supabase
-          .from('appointments')
-          .update({ status: newStatus })
-          .eq('id', appointmentId);
-      } catch (dbErr) {
-        console.log('Database appointment update note:', dbErr.message);
+      const token = await getCounselorAuthToken();
+      if (!token) return;
+      const res = await fetch(`${getApiHost()}/api/counselor/availability?date=${encodeURIComponent(dateKey)}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setAvailSlots(Array.isArray(json.free_slots) ? json.free_slots : []);
+        setAvailIsOff(Boolean(json.is_off));
+        setAvailBookedSlots(Array.isArray(json.booked_slots) ? json.booked_slots : []);
+        setAvailTodayConfirmed(Boolean(json.today_confirmed));
+        setAvailHasOverride(Boolean(json.has_custom_override));
+      }
+    } catch (e) {
+      console.log('Availability load note:', e.message);
+    } finally {
+      setAvailLoading(false);
+    }
+  };
+
+  const handleSelectAvailDate = (newDateKey) => {
+    setAvailDate(newDateKey);
+    fetchCounselorAvailability(newDateKey);
+  };
+
+  const handleToggleAvailSlot = (slotLabel) => {
+    const isBooked = availBookedSlots.some(b => parseSlotMinutes(b.time) === parseSlotMinutes(slotLabel));
+    if (isBooked) {
+      const bookedInfo = availBookedSlots.find(b => parseSlotMinutes(b.time) === parseSlotMinutes(slotLabel));
+      const msg = `${slotLabel} is already booked (${bookedInfo?.childName || 'session'}) and locked to prevent overlap.`;
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(msg);
+      else Alert.alert('Slot Already Booked', msg);
+      return;
+    }
+    setAvailIsOff(false);
+    setAvailSlots(prev => {
+      const exists = prev.includes(slotLabel);
+      const next = exists ? prev.filter(s => s !== slotLabel) : [...prev, slotLabel];
+      return next.sort((a, b) => (parseSlotMinutes(a) || 0) - (parseSlotMinutes(b) || 0));
+    });
+  };
+
+  const handleAddCustomAvailSlot = () => {
+    const normalized = normalizeSlotLabel(availCustomTime);
+    if (!normalized) {
+      const msg = 'Enter a valid time like "06:30 PM" or "08:30 AM".';
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(msg);
+      else Alert.alert('Invalid Time', msg);
+      return;
+    }
+    setAvailIsOff(false);
+    setAvailSlots(prev => {
+      if (prev.includes(normalized)) return prev;
+      return [...prev, normalized].sort((a, b) => (parseSlotMinutes(a) || 0) - (parseSlotMinutes(b) || 0));
+    });
+    setAvailCustomTime('');
+  };
+
+  const handleSaveAvailability = async (applyAsDefault = false) => {
+    setAvailSaving(true);
+    try {
+      const token = await getCounselorAuthToken();
+      if (!token) return;
+      const res = await fetch(`${getApiHost()}/api/counselor/availability`, {
+        method: 'PUT',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          date: availDate,
+          slots: availIsOff ? [] : availSlots,
+          is_off: availIsOff,
+          apply_as_default: applyAsDefault,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Could not save availability.');
+      }
+      setAvailSlots(Array.isArray(json.free_slots) ? json.free_slots : []);
+      setAvailIsOff(Boolean(json.is_off));
+      setAvailBookedSlots(Array.isArray(json.booked_slots) ? json.booked_slots : []);
+      setAvailTodayConfirmed(Boolean(json.today_confirmed));
+      setAvailHasOverride(Boolean(json.has_custom_override));
+
+      const okMsg = applyAsDefault
+        ? `Saved free slots for ${availDate} and applied as your Daily Default schedule!`
+        : availIsOff
+          ? `Marked ${availDate} as Unavailable / Off.`
+          : `Saved ${json.free_slots?.length || 0} free slot(s) for ${availDate}! Parents & students can now book open slots cleanly.`;
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(okMsg);
+      else Alert.alert('Availability Updated ⏰', okMsg);
+    } catch (e) {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(e.message);
+      else Alert.alert('Save Failed', e.message);
+    } finally {
+      setAvailSaving(false);
+    }
+  };
+
+  const findLocalAppointmentConflict = (apt) => {
+    if (!apt) return null;
+    const aptDate = apt.preferred_date || (apt.scheduled_at ? String(apt.scheduled_at).split('T')[0] : '');
+    const aptTime = apt.preferred_time || (apt.scheduled_at ? new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+    const targetMin = parseSlotMinutes(aptTime);
+    if (!aptDate || targetMin === null) return null;
+
+    return appointments.find((other) => {
+      if (String(other.id) === String(apt.id)) return false;
+      if (other.status !== 'Confirmed') return false;
+      const oDate = other.preferred_date || (other.scheduled_at ? String(other.scheduled_at).split('T')[0] : '');
+      if (oDate !== aptDate) return false;
+      const oTime = other.preferred_time || (other.scheduled_at ? new Date(other.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+      const oMin = parseSlotMinutes(oTime);
+      return oMin !== null && Math.abs(targetMin - oMin) < 60;
+    }) || null;
+  };
+
+  const getAppointmentScheduleInfo = (apt) => {
+    if (!apt) return { hasStarted: true, startDate: null, displayDateTime: '' };
+    let startDate = null;
+    const rawDate = String(apt.preferred_date || '').trim();
+    const rawTime = String(apt.preferred_time || '').trim();
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const [y, m, d] = rawDate.split('-').map(Number);
+      let hours = 10;
+      let minutes = 0;
+      const tMatch = rawTime.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+      if (tMatch) {
+        hours = parseInt(tMatch[1], 10);
+        minutes = parseInt(tMatch[2], 10);
+        const meridiem = (tMatch[3] || '').toUpperCase();
+        if (meridiem === 'PM' && hours < 12) hours += 12;
+        if (meridiem === 'AM' && hours === 12) hours = 0;
+      }
+      startDate = new Date(y, m - 1, d, hours, minutes, 0, 0);
+    } else if (apt.scheduled_at) {
+      const parsed = new Date(apt.scheduled_at);
+      if (!Number.isNaN(parsed.getTime())) startDate = parsed;
+    }
+
+    if (!startDate || Number.isNaN(startDate.getTime())) {
+      return { hasStarted: true, startDate: null, displayDateTime: rawDate || '' };
+    }
+
+    const now = new Date();
+    const hasStarted = now.getTime() >= startDate.getTime();
+    const displayDate = rawDate || startDate.toLocaleDateString();
+    const displayTime = rawTime || startDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return {
+      hasStarted,
+      startDate,
+      displayDateTime: `${displayDate} at ${displayTime}`,
+    };
+  };
+
+  // Appointment Actions (Confirm, Reschedule, Complete, Cancel)
+  const handleUpdateAppointment = async (appointmentId, newStatus, extraPayload = null) => {
+    try {
+      const targetApt = appointments.find(a => String(a.id) === String(appointmentId));
+      if (newStatus === 'Completed' && targetApt) {
+        const { hasStarted, displayDateTime } = getAppointmentScheduleInfo(targetApt);
+        if (!hasStarted) {
+          const msg = `Cannot mark Completed yet. This session is scheduled for ${displayDateTime}.`;
+          if (Platform.OS === 'web' && typeof window !== 'undefined') {
+            window.alert(msg);
+          } else {
+            Alert.alert('Upcoming Session', msg);
+          }
+          return;
+        }
       }
 
-      // 2. Update local state immediately
-      setAppointments(prev => prev.map(a => a.id === appointmentId ? { ...a, status: newStatus } : a));
+      const token = await getCounselorAuthToken();
+      let updatedFromBackend = false;
 
-      // 3. Persist into local storage so status persists on refresh
+      // 1. Persist via backend /api/appointments/:id/status (updates store, checks time overlap, notifies Parent & Child)
+      if (token) {
+        try {
+          const beRes = await fetch(`${getApiHost()}/api/appointments/${encodeURIComponent(appointmentId)}/status`, {
+            method: 'PATCH',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ status: newStatus, ...(extraPayload || {}) })
+          });
+          const beJson = await beRes.json().catch(() => null);
+          if (!beRes.ok) {
+            const errMsg = beJson?.error || `Could not update appointment to ${newStatus}.`;
+            if (Platform.OS === 'web' && typeof window !== 'undefined') {
+              window.alert(errMsg);
+            } else {
+              Alert.alert('Schedule Conflict / Action Blocked', errMsg);
+            }
+            if (beRes.status === 409) {
+              setRescheduleAptId(appointmentId);
+            }
+            return;
+          }
+          if (beJson?.appointment) {
+            updatedFromBackend = true;
+            setAppointments(prev => prev.map(a => String(a.id) === String(appointmentId) ? beJson.appointment : a));
+            setRescheduleAptId(null);
+            fetchCounselorAvailability(availDate);
+          }
+        } catch (beErr) {
+          console.log('Backend appointment update note:', beErr.message);
+        }
+      }
+
+      // 2. Also update Supabase if UUID record exists
+      if (/^[0-9a-f-]{36}$/i.test(String(appointmentId))) {
+        try {
+          await supabase
+            .from('appointments')
+            .update({ status: newStatus })
+            .eq('id', appointmentId);
+        } catch (dbErr) {
+          console.log('Database appointment update note:', dbErr.message);
+        }
+      }
+
+      // 3. Update local state immediately if backend wasn't updated directly
+      if (!updatedFromBackend) {
+        setAppointments(prev => prev.map(a => a.id === appointmentId ? { ...a, status: newStatus } : a));
+      }
+
+      // 4. Persist into local storage fallback
       try {
         const storedAptsStr = await AsyncStorage.getItem('@alphacare_appointments');
         if (storedAptsStr) {
@@ -1006,31 +1304,29 @@ export const CounselorDashboardScreen = ({ navigation }) => {
         Alert.alert('Status Updated', `Appointment marked as ${newStatus}.`);
       }
 
-      // M10: Dispatch meeting update/cancel notification
-      const apt = appointments.find(a => a.id === appointmentId);
-      if (apt && apt.child_id) {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          const token = session?.access_token;
-          const apiHost = getApiHost();
-
-          await fetch(`${apiHost}/api/notifications/trigger-alert`, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${token || ''}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              event_type: newStatus === 'Cancelled' ? 'meeting_cancel' : 'meeting_update',
-              details: {
-                target_child_id: apt.child_id,
-                meeting_id: appointmentId,
-                status: newStatus
-              }
-            })
-          });
-        } catch (notifErr) {
-          console.log('Meeting update notification note:', notifErr.message);
+      // Dispatch notification fallback only if backend endpoint wasn't used
+      if (!updatedFromBackend) {
+        const apt = appointments.find(a => a.id === appointmentId);
+        if (apt && apt.child_id && token) {
+          try {
+            await fetch(`${getApiHost()}/api/notifications/trigger-alert`, {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                event_type: newStatus === 'Cancelled' ? 'meeting_cancel' : 'meeting_update',
+                details: {
+                  target_child_id: apt.child_id,
+                  meeting_id: appointmentId,
+                  status: newStatus
+                }
+              })
+            });
+          } catch (notifErr) {
+            console.log('Meeting update notification note:', notifErr.message);
+          }
         }
       }
     } catch (err) {
@@ -1390,6 +1686,7 @@ export const CounselorDashboardScreen = ({ navigation }) => {
               { id: 'risk_cases', label: `${t('counselorDashboard.tabRiskCases', 'Risk Cases')} (${highRiskCases.length})`, icon: '⚠️' },
               { id: 'sessions', label: t('counselorDashboard.tabSessions', 'Sessions & Notes'), icon: '📝' },
               { id: 'appointments', label: `${t('counselorDashboard.tabAppointments', 'Appointments')} (${pendingAppointments} new)`, icon: '🗓️' },
+              { id: 'availability', label: `Daily Availability${availTodayConfirmed ? ' ✓' : ' (Today)'}`, icon: '⏰' },
               { id: 'recommendations', label: t('counselorDashboard.tabRecommendations', 'Recommendations'), icon: '✨' },
               { id: 'reports', label: t('counselorDashboard.tabReports', 'Clinical Reports'), icon: '📄' }
             ].map(tab => (
@@ -1463,6 +1760,47 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                         <Text style={styles.secondaryActionText}>+ {t('counselorDashboard.tabRecommendations', 'Prescribe Activity')}</Text>
                       </TouchableOpacity>
                     </View>
+                  </View>
+
+                  {/* DAILY AVAILABILITY TASK BANNER */}
+                  <View style={{
+                    backgroundColor: availTodayConfirmed ? '#F0FDF4' : '#FFFBEB',
+                    borderWidth: 1.5,
+                    borderColor: availTodayConfirmed ? '#86EFAC' : '#FCD34D',
+                    borderRadius: 14,
+                    padding: 15,
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 12,
+                  }}>
+                    <View style={{ flex: 1, minWidth: 250 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <Text style={{ fontSize: 17 }}>⏰</Text>
+                        <Text style={{ fontSize: 15, fontWeight: '900', color: availTodayConfirmed ? '#166534' : '#92400E' }}>
+                          Daily Counselor Task: Free Time Slots ({availDate})
+                        </Text>
+                        <View style={{ backgroundColor: availTodayConfirmed ? '#16A34A' : '#D97706', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                          <Text style={{ color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' }}>
+                            {availTodayConfirmed ? 'Updated Today ✓' : 'Action Needed'}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={{ fontSize: 12.5, color: availTodayConfirmed ? '#15803D' : '#B45309', marginTop: 4, lineHeight: 18 }}>
+                        {availTodayConfirmed
+                          ? `You have ${availSlots.length} free slot(s) published and ${availBookedSlots.length} locked meeting(s). Parents & students cannot double-book overlapping times.`
+                          : 'Set when you are free today so parents & students can request appointments and video meetings without any time overlap.'}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={{ backgroundColor: availTodayConfirmed ? '#15803D' : '#B45309', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10 }}
+                      onPress={() => setActiveTab('availability')}
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                        {availTodayConfirmed ? 'Manage Free Slots ⏰' : 'Set Free Slots Now →'}
+                      </Text>
+                    </TouchableOpacity>
                   </View>
 
                   {/* INBOUND SHARED REPORTS BANNER */}
@@ -2058,8 +2396,14 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                   <View style={styles.sectionHeader}>
                     <View>
                       <Text style={styles.sectionTitle}>{t('counselorDashboard.appointmentsTitle', 'Appointment Management')}</Text>
-                      <Text style={styles.sectionSubtitle}>Parent counseling requests and booked clinical consultations</Text>
+                      <Text style={styles.sectionSubtitle}>Parent counseling requests and booked clinical consultations (conflict-protected)</Text>
                     </View>
+                    <TouchableOpacity
+                      style={[styles.secondaryActionBtn, { borderColor: '#267A68' }]}
+                      onPress={() => setActiveTab('availability')}
+                    >
+                      <Text style={[styles.secondaryActionText, { color: '#267A68' }]}>⏰ Set Daily Free Slots</Text>
+                    </TouchableOpacity>
                   </View>
 
                   {appointments.length === 0 ? (
@@ -2072,25 +2416,34 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                     <View style={styles.appointmentList}>
                       {appointments.map(apt => {
                         const isPending = apt.status === 'pending' || apt.status === 'New';
+                        const scheduleInfo = getAppointmentScheduleInfo(apt);
+                        const conflictApt = isPending ? findLocalAppointmentConflict(apt) : null;
+                        const aptDateKey = apt.preferred_date || (apt.scheduled_at ? String(apt.scheduled_at).split('T')[0] : '');
+                        const isReschedulingThis = String(rescheduleAptId) === String(apt.id);
                         return (
                           <View key={apt.id} style={[styles.appointmentCard, isPending && styles.appointmentCardPending]}>
                             <View style={styles.aptHeader}>
                               <View>
                                 <Text style={styles.aptChildName}>{apt.childName}</Text>
+                                {apt.parentName ? (
+                                  <Text style={{ fontSize: 12, color: '#5B48A4', fontWeight: '700', marginTop: 1 }}>
+                                    Requested by Parent: {apt.parentName}
+                                  </Text>
+                                ) : null}
                                 <Text style={styles.aptDate}>
-                                  Requested For: {new Date(apt.scheduled_at).toLocaleDateString()} at {new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  Requested For: {apt.preferred_date || new Date(apt.scheduled_at).toLocaleDateString()} at {apt.preferred_time || new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                 </Text>
                               </View>
                               <View style={[
                                 styles.statusBadge,
                                 {
-                                  backgroundColor: apt.status === 'Completed' ? '#E0F2FE' : isPending ? '#FEF3C7' : '#DCFCE7'
+                                  backgroundColor: apt.status === 'Completed' ? '#E0F2FE' : apt.status === 'Cancelled' ? '#FEE2E2' : isPending ? '#FEF3C7' : '#DCFCE7'
                                 }
                               ]}>
                                 <Text style={[
                                   styles.statusBadgeText,
                                   {
-                                    color: apt.status === 'Completed' ? '#0369A1' : isPending ? '#B45309' : '#15803D'
+                                    color: apt.status === 'Completed' ? '#0369A1' : apt.status === 'Cancelled' ? '#B91C1C' : isPending ? '#B45309' : '#15803D'
                                   }
                                 ]}>
                                   {apt.status === 'Completed' ? '✓ Completed' : apt.status}
@@ -2098,10 +2451,51 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                               </View>
                             </View>
 
+                            {conflictApt && (
+                              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, padding: 10, marginTop: 8 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#991B1B' }}>
+                                  ⚠️ Time Overlap Warning: You already have a Confirmed session on {aptDateKey} with {conflictApt.childName} at {conflictApt.preferred_time || 'this time'}.
+                                </Text>
+                                <Text style={{ fontSize: 11.5, color: '#B91C1C', marginTop: 2 }}>
+                                  Pick an open slot below to reschedule & confirm, or decline this request.
+                                </Text>
+                              </View>
+                            )}
+
                             {apt.notes && (
                               <View style={styles.aptNotesBox}>
                                 <Text style={styles.aptNotesLabel}>Parent Request Notes:</Text>
                                 <Text style={styles.aptNotesText}>{apt.notes}</Text>
+                              </View>
+                            )}
+
+                            {(conflictApt || isReschedulingThis) && isPending && (
+                              <View style={{ backgroundColor: '#FAF5FF', borderWidth: 1, borderColor: '#DDD6FE', borderRadius: 10, padding: 10, marginTop: 8 }}>
+                                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#5B21B6', marginBottom: 6 }}>
+                                  Reschedule & Confirm on {aptDateKey || 'session date'}:
+                                </Text>
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                                  {STANDARD_COUNSELOR_SLOTS.filter((slot) => {
+                                    const sMin = parseSlotMinutes(slot);
+                                    return !appointments.some((o) => {
+                                      if (String(o.id) === String(apt.id) || o.status !== 'Confirmed') return false;
+                                      const oDate = o.preferred_date || (o.scheduled_at ? String(o.scheduled_at).split('T')[0] : '');
+                                      if (oDate !== aptDateKey) return false;
+                                      const oMin = parseSlotMinutes(o.preferred_time || (o.scheduled_at ? new Date(o.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''));
+                                      return oMin !== null && sMin !== null && Math.abs(sMin - oMin) < 60;
+                                    });
+                                  }).map((openSlot) => (
+                                    <TouchableOpacity
+                                      key={openSlot}
+                                      style={{ backgroundColor: '#FFFFFF', borderColor: '#7C3AED', borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}
+                                      onPress={() => handleUpdateAppointment(apt.id, 'Confirmed', { preferred_time: openSlot })}
+                                    >
+                                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#5B21B6' }}>
+                                        Confirm {openSlot}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  ))}
+                                </View>
                               </View>
                             )}
 
@@ -2122,10 +2516,18 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                               {isPending && (
                                 <>
                                   <TouchableOpacity
-                                    style={[styles.aptBtn, styles.aptBtnConfirm]}
+                                    style={[styles.aptBtn, styles.aptBtnConfirm, conflictApt && { opacity: 0.55 }]}
                                     onPress={() => handleUpdateAppointment(apt.id, 'Confirmed')}
                                   >
                                     <Text style={styles.aptBtnTextConfirm}>Accept & Confirm</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    style={[styles.aptBtn, { backgroundColor: '#F5F3FF', borderColor: '#C4B5FD', borderWidth: 1 }]}
+                                    onPress={() => setRescheduleAptId(isReschedulingThis ? null : apt.id)}
+                                  >
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B21B6' }}>
+                                      {isReschedulingThis ? 'Hide Slots' : 'Change Time'}
+                                    </Text>
                                   </TouchableOpacity>
                                   <TouchableOpacity
                                     style={[styles.aptBtn, styles.aptBtnCancel]}
@@ -2136,12 +2538,28 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                                 </>
                               )}
                               {apt.status === 'Confirmed' && (
-                                <TouchableOpacity
-                                  style={[styles.aptBtn, styles.aptBtnComplete]}
-                                  onPress={() => handleUpdateAppointment(apt.id, 'Completed')}
-                                >
-                                  <Text style={styles.aptBtnTextComplete}>Mark Completed</Text>
-                                </TouchableOpacity>
+                                scheduleInfo.hasStarted ? (
+                                  <TouchableOpacity
+                                    style={[styles.aptBtn, styles.aptBtnComplete]}
+                                    onPress={() => handleUpdateAppointment(apt.id, 'Completed')}
+                                  >
+                                    <Text style={styles.aptBtnTextComplete}>Mark Completed</Text>
+                                  </TouchableOpacity>
+                                ) : (
+                                  <>
+                                    <View style={[styles.aptBtn, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE', borderWidth: 1 }]}>
+                                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B21B6' }}>
+                                        🗓️ Scheduled ({scheduleInfo.displayDateTime})
+                                      </Text>
+                                    </View>
+                                    <TouchableOpacity
+                                      style={[styles.aptBtn, styles.aptBtnCancel]}
+                                      onPress={() => handleUpdateAppointment(apt.id, 'Cancelled')}
+                                    >
+                                      <Text style={styles.aptBtnTextCancel}>Cancel</Text>
+                                    </TouchableOpacity>
+                                  </>
+                                )
                               )}
                               {apt.status === 'Completed' && (
                                 <View style={[styles.aptBtn, { backgroundColor: '#F0FDF4', borderColor: '#86EFAC', borderWidth: 1 }]}>
@@ -2154,6 +2572,203 @@ export const CounselorDashboardScreen = ({ navigation }) => {
                       })}
                     </View>
                   )}
+                </View>
+              )}
+
+              {/* TAB 5B: DAILY AVAILABILITY & FREE TIME SLOTS */}
+              {activeTab === 'availability' && (
+                <View style={styles.viewSection}>
+                  <View style={styles.sectionHeader}>
+                    <View>
+                      <Text style={styles.sectionTitle}>Daily Free Time & Slot Availability ⏰</Text>
+                      <Text style={styles.sectionSubtitle}>
+                        Mark when you are free each day so parents & children can book consultations with zero time overlap
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Next 7 Days Quick Selector */}
+                  <View style={{ backgroundColor: '#FFFFFF', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 14 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B', marginBottom: 10 }}>
+                      1. Select Date to Set Free Hours:
+                    </Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                      {Array.from({ length: 7 }).map((_, idx) => {
+                        const dt = new Date();
+                        dt.setDate(dt.getDate() + idx);
+                        const dKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                        const active = availDate === dKey;
+                        const dayLabel = idx === 0 ? 'Today' : idx === 1 ? 'Tomorrow' : dt.toLocaleDateString([], { weekday: 'short' });
+                        const numLabel = dt.toLocaleDateString([], { day: 'numeric', month: 'short' });
+                        return (
+                          <TouchableOpacity
+                            key={dKey}
+                            onPress={() => handleSelectAvailDate(dKey)}
+                            style={{
+                              paddingHorizontal: 14,
+                              paddingVertical: 10,
+                              borderRadius: 12,
+                              borderWidth: 1.5,
+                              borderColor: active ? '#267A68' : '#E2E8F0',
+                              backgroundColor: active ? '#ECFDF5' : '#F8FAFC',
+                              alignItems: 'center',
+                              minWidth: 96,
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: active ? '#065F46' : '#334155' }}>
+                              {dayLabel}
+                            </Text>
+                            <Text style={{ fontSize: 11.5, fontWeight: '600', color: active ? '#047857' : '#64748B', marginTop: 2 }}>
+                              {numLabel}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#F1F5F9', flexWrap: 'wrap', gap: 10 }}>
+                      <View>
+                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F172A' }}>
+                          Schedule for {availDate} {availHasOverride ? '• Custom Saved ✓' : '• Using Default Hours'}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                          {availIsOff
+                            ? 'Day marked Unavailable / Off — no bookings allowed.'
+                            : `${availSlots.length} slot(s) marked Free • ${availBookedSlots.length} already booked`}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => setAvailIsOff(prev => !prev)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: availIsOff ? '#DC2626' : '#CBD5E1',
+                          backgroundColor: availIsOff ? '#FEF2F2' : '#F8FAFC',
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: availIsOff ? '#B91C1C' : '#475569' }}>
+                          {availIsOff ? '🚫 Marked Off (Tap to Re-open)' : '🏖️ Mark Whole Day Off'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* Slot Picker Grid */}
+                  <View style={{ backgroundColor: '#FFFFFF', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 14 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B', marginBottom: 4 }}>
+                      2. Toggle Your Free 1-Hour Time Slots:
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 12 }}>
+                      Green slots are open for Child & Parent bookings. Locked blue slots already have confirmed sessions (overlap protected).
+                    </Text>
+
+                    {availLoading ? (
+                      <ActivityIndicator color="#267A68" style={{ marginVertical: 20 }} />
+                    ) : (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                        {Array.from(new Set([...STANDARD_COUNSELOR_SLOTS, ...availSlots])).sort((a, b) => (parseSlotMinutes(a) || 0) - (parseSlotMinutes(b) || 0)).map((slot) => {
+                          const bookedMatch = availBookedSlots.find(b => {
+                            const bMin = parseSlotMinutes(b.time);
+                            const sMin = parseSlotMinutes(slot);
+                            return bMin !== null && sMin !== null && Math.abs(bMin - sMin) < 60;
+                          });
+                          const isSelectedFree = !availIsOff && availSlots.includes(slot);
+                          return (
+                            <TouchableOpacity
+                              key={slot}
+                              onPress={() => handleToggleAvailSlot(slot)}
+                              style={{
+                                paddingHorizontal: 14,
+                                paddingVertical: 10,
+                                borderRadius: 10,
+                                borderWidth: 1.5,
+                                minWidth: 145,
+                                borderColor: bookedMatch ? '#60A5FA' : isSelectedFree ? '#16A34A' : '#CBD5E1',
+                                backgroundColor: bookedMatch ? '#EFF6FF' : isSelectedFree ? '#DCFCE7' : '#F8FAFC',
+                              }}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: '800', color: bookedMatch ? '#1D4ED8' : isSelectedFree ? '#15803D' : '#64748B' }}>
+                                {bookedMatch ? `🔒 ${slot}` : isSelectedFree ? `✓ ${slot}` : `+ ${slot}`}
+                              </Text>
+                              <Text style={{ fontSize: 11, fontWeight: '600', color: bookedMatch ? '#2563EB' : isSelectedFree ? '#166534' : '#94A3B8', marginTop: 2 }}>
+                                {bookedMatch ? `Booked: ${bookedMatch.childName}` : isSelectedFree ? 'Free for booking' : 'Not available'}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+
+                    {/* Custom Slot Input */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
+                      <TextInput
+                        value={availCustomTime}
+                        onChangeText={setAvailCustomTime}
+                        placeholder="Add custom slot (e.g. 07:30 PM)"
+                        style={[styles.formInput, { flex: 1, minWidth: 200, marginBottom: 0 }]}
+                      />
+                      <TouchableOpacity
+                        onPress={handleAddCustomAvailSlot}
+                        style={{ backgroundColor: '#EDE9FE', borderColor: '#C4B5FD', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 11, borderRadius: 10 }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#5B21B6' }}>+ Add Slot</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Save Buttons */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+                      <TouchableOpacity
+                        disabled={availSaving}
+                        onPress={() => handleSaveAvailability(false)}
+                        style={[styles.primaryActionBtn, { flex: 1, minWidth: 200, alignItems: 'center' }, availSaving && { opacity: 0.7 }]}
+                      >
+                        <Text style={styles.primaryActionText}>
+                          {availSaving ? 'Saving...' : `Save Free Slots for ${availDate}`}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        disabled={availSaving}
+                        onPress={() => handleSaveAvailability(true)}
+                        style={[styles.secondaryActionBtn, { borderColor: '#5B21B6', backgroundColor: '#F5F3FF', alignItems: 'center' }, availSaving && { opacity: 0.7 }]}
+                      >
+                        <Text style={[styles.secondaryActionText, { color: '#5B21B6' }]}>
+                          Save & Apply as Daily Routine
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* Locked / Confirmed Meetings Summary for Date */}
+                  <View style={{ backgroundColor: '#FFFFFF', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#1E293B', marginBottom: 8 }}>
+                      🔒 Scheduled & Conflict-Locked Sessions on {availDate} ({availBookedSlots.length})
+                    </Text>
+                    {availBookedSlots.length === 0 ? (
+                      <Text style={{ fontSize: 12.5, color: '#64748B' }}>
+                        No confirmed appointments or video calls on {availDate} yet.
+                      </Text>
+                    ) : (
+                      <View style={{ gap: 8 }}>
+                        {availBookedSlots.map((b) => (
+                          <View key={b.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#F8FAFC', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                            <View>
+                              <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E293B' }}>
+                                ⏰ {b.time} — {b.childName}
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 1 }}>
+                                {b.source === 'appointment' ? 'Confirmed Parent/Child Appointment' : 'Arranged Counselor Chat Video Call'}
+                              </Text>
+                            </View>
+                            <View style={{ backgroundColor: '#DBEAFE', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#1D4ED8' }}>Locked</Text>
+                            </View>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
                 </View>
               )}
 

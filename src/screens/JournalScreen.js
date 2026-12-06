@@ -14,6 +14,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
 import { supabase } from '../services/supabaseClient';
+import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { VoiceInput } from '../components/VoiceInput';
@@ -53,50 +54,127 @@ export const JournalScreen = ({ navigation, route }) => {
   const [selectedColor, setSelectedColor] = useState(PASTEL_COLORS[0]);
   const [editingMemoryId, setEditingMemoryId] = useState(null);
 
+  const decodeJwtPayload = (tok) => {
+    try {
+      const parts = String(tok || '').split('.');
+      if (parts.length !== 3 || typeof atob !== 'function') return null;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(escape(atob(b64))));
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const readStorage = async (key) => {
+    let val = await AsyncStorage.getItem(key).catch(() => null);
+    if (!val && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      val = window.localStorage.getItem(key);
+    }
+    return val;
+  };
+
+  const writeStorage = async (key, valueStr) => {
+    await AsyncStorage.setItem(key, valueStr).catch(() => {});
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, valueStr);
+    }
+  };
+
+  const removeStorage = async (key) => {
+    await AsyncStorage.removeItem(key).catch(() => {});
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  };
+
+  const resolveChildAuth = async () => {
+    let token = await readStorage('@alphacare_auth_token_child');
+    if (!token) token = await readStorage('@alphacare_auth_token');
+    let uid = decodeJwtPayload(token)?.sub || null;
+    let supabaseUser = null;
+
+    try {
+      const { data } = await supabase.auth.getUser();
+      supabaseUser = data?.user || null;
+      if (!uid && supabaseUser?.id) uid = supabaseUser.id;
+      if (!token) {
+        const { data: sessData } = await supabase.auth.getSession();
+        token = sessData?.session?.access_token || null;
+      }
+    } catch (e) { }
+
+    return { token, uid, supabaseUser };
+  };
+
+  const getScopedEntriesKey = (uid) => (uid ? `${STORAGE_KEY}_${uid}` : STORAGE_KEY);
+  const getScopedMemoryKey = (uid) => (uid ? `${MEMORY_WALL_KEY}_${uid}` : MEMORY_WALL_KEY);
+
   useEffect(() => {
     loadJournal();
-    loadMemories();
   }, []);
 
-  const loadMemories = async () => {
+  const syncItemsToBackend = async (token, payload) => {
+    if (!token) return null;
     try {
-      const stored = await AsyncStorage.getItem(MEMORY_WALL_KEY);
-      if (stored) {
-        setMemories(JSON.parse(stored));
-      } else {
-        setMemories([]);
+      const res = await fetch(`${getApiHost()}/api/journal`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        return await res.json().catch(() => null);
       }
-    } catch (e) {
-      console.log('Error loading memory wall:', e);
-    }
+    } catch (e) { }
+    return null;
   };
 
   const handleSaveMemory = async () => {
     if (!newMemoryNote.trim()) return;
     try {
+      const { token, uid } = await resolveChildAuth();
+      const targetUid = uid || userId;
+      const memKey = getScopedMemoryKey(targetUid);
       let updated;
+      let targetItem = null;
+
       if (editingMemoryId) {
-        updated = memories.map(m => m.id === editingMemoryId ? {
-          ...m,
-          text: newMemoryNote.trim(),
-          category: newMemoryCategory,
-          color: selectedColor,
-        } : m);
+        updated = memories.map(m => {
+          if (m.id === editingMemoryId) {
+            targetItem = {
+              ...m,
+              itemType: 'memory',
+              child_id: targetUid || m.child_id,
+              text: newMemoryNote.trim(),
+              category: newMemoryCategory,
+              color: selectedColor,
+            };
+            return targetItem;
+          }
+          return m;
+        });
         setEditingMemoryId(null);
       } else {
-        const newEntry = {
+        targetItem = {
           id: 'mem_' + Date.now(),
+          itemType: 'memory',
+          child_id: targetUid || 'local_user',
           text: newMemoryNote.trim(),
           category: newMemoryCategory,
           color: selectedColor,
           pinned: false,
           created_at: new Date().toISOString(),
         };
-        updated = [newEntry, ...memories];
+        updated = [targetItem, ...memories];
       }
       setMemories(updated);
       setNewMemoryNote('');
-      await AsyncStorage.setItem(MEMORY_WALL_KEY, JSON.stringify(updated));
+      await writeStorage(memKey, JSON.stringify(updated));
+      if (token && targetItem) {
+        await syncItemsToBackend(token, targetItem);
+      }
     } catch (e) {
       console.log('Error saving memory note:', e);
     }
@@ -104,9 +182,17 @@ export const JournalScreen = ({ navigation, route }) => {
 
   const handleDeleteMemory = async (id) => {
     try {
+      const { token, uid } = await resolveChildAuth();
+      const memKey = getScopedMemoryKey(uid || userId);
       const updated = memories.filter(m => m.id !== id);
       setMemories(updated);
-      await AsyncStorage.setItem(MEMORY_WALL_KEY, JSON.stringify(updated));
+      await writeStorage(memKey, JSON.stringify(updated));
+      if (token && id) {
+        fetch(`${getApiHost()}/api/journal/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${token}` },
+        }).catch(() => {});
+      }
     } catch (e) {
       console.log('Error deleting memory:', e);
     }
@@ -114,9 +200,21 @@ export const JournalScreen = ({ navigation, route }) => {
 
   const handleTogglePinMemory = async (id) => {
     try {
-      const updated = memories.map(m => m.id === id ? { ...m, pinned: !m.pinned } : m);
+      const { token, uid } = await resolveChildAuth();
+      const memKey = getScopedMemoryKey(uid || userId);
+      let targetItem = null;
+      const updated = memories.map(m => {
+        if (m.id === id) {
+          targetItem = { ...m, itemType: 'memory', pinned: !m.pinned };
+          return targetItem;
+        }
+        return m;
+      });
       setMemories(updated);
-      await AsyncStorage.setItem(MEMORY_WALL_KEY, JSON.stringify(updated));
+      await writeStorage(memKey, JSON.stringify(updated));
+      if (token && targetItem) {
+        await syncItemsToBackend(token, targetItem);
+      }
     } catch (e) {
       console.log('Error pinning memory:', e);
     }
@@ -132,49 +230,157 @@ export const JournalScreen = ({ navigation, route }) => {
       return;
     }
 
-    let cachedList = [];
+    const { token, uid, supabaseUser } = await resolveChildAuth();
+    if (uid) setUserId(uid);
+
+    const entriesKey = getScopedEntriesKey(uid);
+    const memoriesKey = getScopedMemoryKey(uid);
+
+    let cachedEntries = [];
+    let cachedMemories = [];
+
     try {
-      const localData = await AsyncStorage.getItem(STORAGE_KEY);
-      if (localData) {
-        cachedList = JSON.parse(localData);
-        setEntries(cachedList);
+      const scopedEntriesRaw = await readStorage(entriesKey);
+      if (scopedEntriesRaw) {
+        const parsed = JSON.parse(scopedEntriesRaw);
+        if (Array.isArray(parsed)) cachedEntries = parsed;
       }
+
+      const scopedMemRaw = await readStorage(memoriesKey);
+      if (scopedMemRaw) {
+        const parsed = JSON.parse(scopedMemRaw);
+        if (Array.isArray(parsed)) cachedMemories = parsed;
+      }
+
+      // Safely migrate legacy unscoped entries matching this child (or 'local_user') once
+      if (uid) {
+        const legacyEntriesRaw = await readStorage(STORAGE_KEY);
+        if (legacyEntriesRaw) {
+          const parsedLegacy = JSON.parse(legacyEntriesRaw);
+          if (Array.isArray(parsedLegacy)) {
+            const ownLegacy = parsedLegacy
+              .filter((e) => !e.child_id || e.child_id === 'local_user' || String(e.child_id) === String(uid))
+              .map((e) => ({ ...e, child_id: uid }));
+            const eMap = new Map();
+            [...cachedEntries, ...ownLegacy].forEach((e) => eMap.set(e.id || e.created_at, e));
+            cachedEntries = Array.from(eMap.values()).sort(
+              (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+            );
+            if (ownLegacy.length > 0) {
+              await writeStorage(entriesKey, JSON.stringify(cachedEntries));
+            }
+            const remainingOther = parsedLegacy.filter(
+              (e) => e.child_id && e.child_id !== 'local_user' && String(e.child_id) !== String(uid)
+            );
+            if (remainingOther.length > 0) {
+              await writeStorage(STORAGE_KEY, JSON.stringify(remainingOther));
+            } else {
+              await removeStorage(STORAGE_KEY);
+            }
+          }
+        }
+
+        const legacyMemRaw = await readStorage(MEMORY_WALL_KEY);
+        if (legacyMemRaw) {
+          const parsedLegacyMem = JSON.parse(legacyMemRaw);
+          if (Array.isArray(parsedLegacyMem)) {
+            const ownLegacyMem = parsedLegacyMem
+              .filter((m) => !m.child_id || m.child_id === 'local_user' || String(m.child_id) === String(uid))
+              .map((m) => ({ ...m, child_id: uid }));
+            const mMap = new Map();
+            [...cachedMemories, ...ownLegacyMem].forEach((m) => mMap.set(m.id || m.created_at, m));
+            cachedMemories = Array.from(mMap.values()).sort(
+              (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+            );
+            if (ownLegacyMem.length > 0) {
+              await writeStorage(memoriesKey, JSON.stringify(cachedMemories));
+            }
+            await removeStorage(MEMORY_WALL_KEY);
+          }
+        }
+      }
+
+      setEntries(cachedEntries);
+      setMemories(cachedMemories);
     } catch (e) {
       console.log('Local journal read error:', e);
     }
 
     try {
-      // 15-second network timeout guarantee
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Network request timed out')), 15000)
       );
 
       const fetchPromise = (async () => {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          setUserId(user.id);
-          const { data, error } = await supabase
-            .from('journal_entries')
-            .select('*')
-            .eq('child_id', user.id)
-            .order('created_at', { ascending: false });
+        let remoteEntries = [];
+        let remoteMemories = [];
 
-          if (!error && data && data.length > 0) {
-            const map = new Map();
-            [...data, ...cachedList].forEach((item) => map.set(item.id || item.created_at, item));
-            const merged = Array.from(map.values()).sort(
-              (a, b) => new Date(b.created_at) - new Date(a.created_at)
-            );
-            setEntries(merged);
-            await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        if (token) {
+          try {
+            const beRes = await fetch(`${getApiHost()}/api/journal`, {
+              headers: { 'Authorization': `Bearer ${token}` },
+            });
+            if (beRes.ok) {
+              const beJson = await beRes.json();
+              if (Array.isArray(beJson.entries)) remoteEntries = beJson.entries;
+              if (Array.isArray(beJson.memories)) remoteMemories = beJson.memories;
+            }
+          } catch (e) { }
+        }
+
+        if (supabaseUser?.id) {
+          try {
+            const { data, error } = await supabase
+              .from('journal_entries')
+              .select('*')
+              .eq('child_id', supabaseUser.id)
+              .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+              const sbMap = new Map();
+              [...remoteEntries, ...data].forEach((item) => sbMap.set(item.id || item.created_at, item));
+              remoteEntries = Array.from(sbMap.values());
+            }
+          } catch (e) { }
+        }
+
+        // Upload any cached entries/memories not yet stored on backend so notes survive across devices/logouts
+        if (token) {
+          const remoteIds = new Set([...remoteEntries, ...remoteMemories].map((i) => String(i.id)));
+          const unsyncedEntries = cachedEntries.filter((e) => !remoteIds.has(String(e.id)));
+          const unsyncedMemories = cachedMemories.filter((m) => !remoteIds.has(String(m.id)));
+          if (unsyncedEntries.length > 0 || unsyncedMemories.length > 0) {
+            await syncItemsToBackend(token, {
+              entries: unsyncedEntries,
+              memories: unsyncedMemories,
+            });
           }
         }
+
+        const mergedEntriesMap = new Map();
+        [...remoteEntries, ...cachedEntries].forEach((item) => {
+          mergedEntriesMap.set(item.id || item.created_at, item);
+        });
+        const mergedEntries = Array.from(mergedEntriesMap.values()).sort(
+          (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+        );
+        setEntries(mergedEntries);
+        await writeStorage(entriesKey, JSON.stringify(mergedEntries));
+
+        const mergedMemMap = new Map();
+        [...remoteMemories, ...cachedMemories].forEach((item) => {
+          mergedMemMap.set(item.id || item.created_at, item);
+        });
+        const mergedMemories = Array.from(mergedMemMap.values()).sort(
+          (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+        );
+        setMemories(mergedMemories);
+        await writeStorage(memoriesKey, JSON.stringify(mergedMemories));
       })();
 
       await Promise.race([fetchPromise, timeoutPromise]);
     } catch (err) {
       console.warn('[Journal] Fetch error:', err.message);
-      if (cachedList.length === 0) {
+      if (cachedEntries.length === 0) {
         setLoadError(err.message?.includes('timed out')
           ? t('journal.loadTimeout', 'Connection timed out. Check your internet connection.')
           : t('journal.loadFailed', 'Could not load journal entries.'));
@@ -207,26 +413,38 @@ export const JournalScreen = ({ navigation, route }) => {
 
     setIsSaving(true);
     const sentimentScore = computeQuietSentiment(trimmedContent + ' ' + trimmedTitle);
+    const { token, uid, supabaseUser } = await resolveChildAuth();
+    const effectiveUid = uid || userId;
+    if (effectiveUid && effectiveUid !== userId) setUserId(effectiveUid);
+    const entriesKey = getScopedEntriesKey(effectiveUid);
 
     try {
       if (editingEntryId) {
+        let updatedItem = null;
         const updatedEntries = entries.map((item) => {
           if (item.id === editingEntryId) {
-            return {
+            updatedItem = {
               ...item,
+              itemType: 'journal',
+              child_id: effectiveUid || item.child_id,
               title: trimmedTitle,
               content: trimmedContent,
               sentiment_score: sentimentScore,
               updated_at: new Date().toISOString(),
             };
+            return updatedItem;
           }
           return item;
         });
 
         setEntries(updatedEntries);
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedEntries));
+        await writeStorage(entriesKey, JSON.stringify(updatedEntries));
 
-        if (userId && (typeof editingEntryId !== 'string' || !editingEntryId.startsWith('local_'))) {
+        if (token && updatedItem) {
+          await syncItemsToBackend(token, updatedItem);
+        }
+
+        if (supabaseUser?.id && (typeof editingEntryId !== 'string' || (!editingEntryId.startsWith('local_') && !editingEntryId.startsWith('journal_')))) {
           try {
             await supabase
               .from('journal_entries')
@@ -246,37 +464,42 @@ export const JournalScreen = ({ navigation, route }) => {
         setSaveSuccessMsg(t('journal.updatedSuccess', 'Updated!'));
         setTimeout(() => setSaveSuccessMsg(null), 3500);
       } else {
+        const tempId = 'journal_' + Date.now();
         const newEntryItem = {
-          id: 'journal_' + Date.now(),
-          child_id: userId || 'local_user',
+          id: tempId,
+          itemType: 'journal',
+          child_id: effectiveUid || 'local_user',
           title: trimmedTitle,
           content: trimmedContent,
           sentiment_score: sentimentScore,
           created_at: new Date().toISOString(),
         };
 
-        const updatedEntries = [newEntryItem, ...entries];
+        let updatedEntries = [newEntryItem, ...entries];
         setEntries(updatedEntries);
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedEntries));
+        await writeStorage(entriesKey, JSON.stringify(updatedEntries));
 
-        if (userId) {
+        if (token) {
+          await syncItemsToBackend(token, newEntryItem);
+        }
+
+        if (supabaseUser?.id) {
           try {
             const { data: insertedData } = await supabase
               .from('journal_entries')
               .insert({
-                child_id: userId,
+                child_id: supabaseUser.id,
                 content: trimmedTitle ? `[${trimmedTitle}]\n${trimmedContent}` : trimmedContent,
                 sentiment_score: sentimentScore,
               })
               .select();
 
             if (insertedData && insertedData[0]) {
-              newEntryItem.id = insertedData[0].id;
               const remapped = updatedEntries.map((e) =>
-                e.id === newEntryItem.id ? insertedData[0] : e
+                e.id === tempId ? { ...insertedData[0], title: trimmedTitle, content: trimmedContent } : e
               );
               setEntries(remapped);
-              await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(remapped));
+              await writeStorage(entriesKey, JSON.stringify(remapped));
             }
           } catch (dbErr) {
             console.log('Supabase insert note:', dbErr);
@@ -323,12 +546,21 @@ export const JournalScreen = ({ navigation, route }) => {
   };
 
   const handleDeleteEntry = (entryId) => {
-    const confirmDelete = () => {
+    const confirmDelete = async () => {
+      const { token, uid, supabaseUser } = await resolveChildAuth();
+      const entriesKey = getScopedEntriesKey(uid || userId);
       const filtered = entries.filter((e) => e.id !== entryId);
       setEntries(filtered);
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+      await writeStorage(entriesKey, JSON.stringify(filtered));
 
-      if (userId && !String(entryId).startsWith('local_') && !String(entryId).startsWith('journal_')) {
+      if (token && entryId) {
+        fetch(`${getApiHost()}/api/journal/${encodeURIComponent(entryId)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${token}` },
+        }).catch(() => {});
+      }
+
+      if (supabaseUser?.id && !String(entryId).startsWith('local_') && !String(entryId).startsWith('journal_')) {
         supabase
           .from('journal_entries')
           .delete()

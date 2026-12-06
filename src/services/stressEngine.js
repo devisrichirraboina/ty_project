@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabaseClient';
 import { getApiHost } from './apiConfig';
+import { syncAndLoadChildMoods } from './streakService';
 
 /**
  * Calculates a comprehensive stress risk assessment based on recent user data.
@@ -17,12 +18,9 @@ export const calculateStressAssessment = async (userId, newQuestionnaireScore = 
     
     let moodData = [];
     try {
-      const stored = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-      if (stored) {
-        const list = JSON.parse(stored);
-        if (Array.isArray(list)) {
-          moodData = list.filter(m => new Date(m.created_at || Date.now()).getTime() >= sevenDaysAgo.getTime());
-        }
+      const list = await syncAndLoadChildMoods();
+      if (Array.isArray(list)) {
+        moodData = list.filter(m => new Date(m.created_at || Date.now()).getTime() >= sevenDaysAgo.getTime());
       }
     } catch (e) {}
       
@@ -42,7 +40,16 @@ export const calculateStressAssessment = async (userId, newQuestionnaireScore = 
     // 2. Get Questionnaire Score
     let qScore = newQuestionnaireScore;
     if (qScore === null) {
-      // Fetch latest if not provided
+      try {
+        const cachedRaw = await AsyncStorage.getItem('@alphacare_latest_assessment');
+        const cachedParsed = cachedRaw ? JSON.parse(cachedRaw) : null;
+        if (cachedParsed?.questionnaire_score != null) {
+          qScore = cachedParsed.questionnaire_score;
+        }
+      } catch (e) {}
+    }
+    if (qScore === null) {
+      // Fetch latest from Supabase if not provided or cached
       try {
         const { data: latestQ } = await supabase
           .from('questionnaire_responses')
@@ -135,12 +142,52 @@ export const calculateStressAssessment = async (userId, newQuestionnaireScore = 
       contributing_factors: factors // Requires the ALTER TABLE to have run
     };
 
-    // Save assessment locally
+    // Save assessment locally & push live telemetry to backend (/api/stress-assessments)
     try {
       await AsyncStorage.setItem('@alphacare_latest_assessment', JSON.stringify(assessmentData));
+      if (userId) {
+        await AsyncStorage.setItem(`@alphacare_latest_assessment_${userId}`, JSON.stringify(assessmentData));
+      }
     } catch (e) {}
     const insertedData = { id: `asmt_${Date.now()}`, ...assessmentData };
     const error = null;
+
+    let token = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+    if (!token) token = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+    if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      token = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+    }
+    if (!token) {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        token = session?.access_token;
+      } catch (e) {}
+    }
+
+    if (token) {
+      try {
+        await fetch(`${getApiHost()}/api/stress-assessments`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            child_id: userId,
+            questionnaire_score: assessmentData.questionnaire_score,
+            mood_score: assessmentData.mood_score,
+            journal_score: assessmentData.journal_score,
+            final_stress_score: assessmentData.final_stress_score,
+            stress_level: assessmentData.stress_level,
+            dominant_mood: questionnaireDetails?.dominant_mood?.title || questionnaireDetails?.dominant_mood || '',
+            contributing_factors: factors,
+            source: newQuestionnaireScore !== null ? 'wellness_questionnaire' : 'live_composite',
+          })
+        });
+      } catch (beSaveErr) {
+        console.warn('Backend live stress sync note:', beSaveErr.message);
+      }
+    }
 
     if (error) {
       console.error("Error saving stress assessment:", error.message);
@@ -162,14 +209,6 @@ export const calculateStressAssessment = async (userId, newQuestionnaireScore = 
 
       // M10: Dispatch in-app and push notification alert to authorized parent and counselor
       try {
-        let token = await AsyncStorage.getItem('@alphacare_auth_token');
-        if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          token = window.localStorage.getItem('@alphacare_auth_token');
-        }
-        if (!token) {
-          const { data: { session } } = await supabase.auth.getSession();
-          token = session?.access_token;
-        }
         if (token) {
           const apiHost = getApiHost();
           await fetch(`${apiHost}/api/notifications/trigger-alert`, {

@@ -148,6 +148,32 @@ export const ChildSidebar = ({
 
     (async () => {
       try {
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          const tabChildName = window.sessionStorage.getItem('@alphacare_tab_child_name');
+          if (!isPlaceholderChildName(tabChildName)) {
+            if (isMounted) setStoredChildName(tabChildName.trim());
+            return;
+          }
+        }
+
+        // 1. Verified child JWT token is the highest-priority source of truth
+        const sessionChildTok = (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage)
+          ? window.sessionStorage.getItem('@alphacare_tab_auth_token_child')
+          : null;
+        const localToken = sessionChildTok || (await readStorageItem('@alphacare_auth_token_child')) || (await readStorageItem('@alphacare_auth_token'));
+        const payload = localToken ? decodeJwtPayload(localToken) : null;
+        if (payload?.role && String(payload.role).toLowerCase() === 'child') {
+          let scopedNick = null;
+          if (payload.sub) {
+            scopedNick = await readStorageItem(`@alphacare_child_nickname_${payload.sub}`);
+          }
+          const tokenName = scopedNick || payload.name || payload.username;
+          if (!isPlaceholderChildName(tokenName)) {
+            if (isMounted) setStoredChildName(String(tokenName).trim());
+            return;
+          }
+        }
+
         const activeEmail = await readStorageItem('@alphacare_active_user_email');
         const profileRaw = await readStorageItem('@alphacare_child_profile_settings');
         if (profileRaw) {
@@ -167,15 +193,7 @@ export const ChildSidebar = ({
           return;
         }
 
-        const localToken = await readStorageItem('@alphacare_auth_token');
-        if (localToken) {
-          const payload = decodeJwtPayload(localToken);
-          const tokenName = payload?.name || payload?.username;
-          if (!isPlaceholderChildName(tokenName)) {
-            if (isMounted) setStoredChildName(String(tokenName).trim());
-            return;
-          }
-        } else {
+        if (!localToken) {
           const { data } = await supabase.auth.getUser().catch(() => ({ data: null }));
           const user = data?.user;
           const userRole = (user?.app_metadata?.role || user?.user_metadata?.role || '').toLowerCase();
@@ -205,6 +223,18 @@ export const ChildSidebar = ({
   const safeUserName = !isPlaceholderChildName(userName)
     ? userName.trim()
     : (!isPlaceholderChildName(storedChildName) ? storedChildName.trim() : undefined);
+
+  useEffect(() => {
+    if (safeUserName && Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.__ALPHACARE_ACTIVE_PORTAL_USER__ = { role: 'child', name: safeUserName };
+      try {
+        if (window.sessionStorage) {
+          window.sessionStorage.setItem('@alphacare_tab_child_name', safeUserName);
+        }
+        window.dispatchEvent(new CustomEvent('alphacare_active_user_changed', { detail: { role: 'child', name: safeUserName } }));
+      } catch (e) {}
+    }
+  }, [safeUserName]);
 
   const sidebarItems = [
     { iconName: 'home', key: 'home', label: t('common.home', 'Home'), route: 'ChildDashboard' },

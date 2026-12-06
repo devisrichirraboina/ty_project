@@ -18,6 +18,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
 import { calculateStressAssessment } from '../services/stressEngine';
+import { recordChildMoodEntry, recordChildActivity } from '../services/streakService';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { PieChart } from '../components/charts/PieChart';
@@ -291,10 +292,37 @@ export const QuestionnaireScreen = ({ navigation }) => {
     setIsSubmitting(true);
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
+      let localToken = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+      if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        localToken = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+      }
+      if (!localToken) {
+        localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+      }
+      let tokenPayload = null;
+      if (localToken) {
+        try {
+          const parts = String(localToken).split('.');
+          if (parts.length === 3 && typeof atob === 'function') {
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            tokenPayload = JSON.parse(decodeURIComponent(escape(atob(b64))));
+          }
+        } catch (e) {}
+      }
+
+      let sbUser = null;
+      if (!localToken) {
+        try {
+          const { data: { user } } = await supabase.auth.getUser();
+          sbUser = user || null;
+        } catch (e) {}
+      }
+
+      const effectiveChildId = tokenPayload?.sub || sbUser?.id || '';
+
+      if (sbUser) {
         const responsePayload = {
-          child_id: user.id,
+          child_id: sbUser.id,
           score: clinicalReport.normalized_score,
           raw_total: clinicalReport.raw_total,
           max_possible: clinicalReport.max_possible,
@@ -316,29 +344,43 @@ export const QuestionnaireScreen = ({ navigation }) => {
         if (responseError) {
           console.warn('Supabase questionnaire insert note:', responseError.message);
         }
+      }
 
-        // Composite Stress Assessment Engine Update
-        await calculateStressAssessment(user.id, clinicalReport.normalized_score, clinicalReport);
+      // Always record mood check-in & streak to per-child backend + user-scoped storage first
+      try {
+        const moodLabel = clinicalReport.dominant_mood?.title || 'Calm';
+        const moodScore = Math.max(1, Math.min(5, Math.round((100 - (clinicalReport.normalized_score || 30)) / 20)));
+        await recordChildMoodEntry({
+          mood: moodLabel,
+          mood_score: moodScore,
+          source: 'wellness_checkin',
+        });
+        await recordChildActivity({
+          activity_id: 'wellness_checkin',
+          activity_title: 'Wellness Check-In Assessment',
+          category: 'Check-In',
+          duration_seconds: 180,
+        });
+      } catch (mErr) {
+        console.log('Mood update on questionnaire finish note:', mErr);
+      }
 
-        // Record mood check-in & streak update
-        try {
-          const moodLabel = clinicalReport.dominant_mood?.title || 'Calm';
-          const moodScore = Math.max(1, Math.min(5, Math.round((100 - (clinicalReport.normalized_score || 30)) / 20)));
-          // Mood tracked in local verified store
-
-          const storedStr = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-          const list = storedStr ? JSON.parse(storedStr) : [];
-          list.push({
-            mood: moodLabel,
-            mood_score: moodScore,
-            created_at: new Date().toISOString()
-          });
-          await AsyncStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(list));
-          if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(list));
-          }
-        } catch (mErr) {
-          console.log('Mood update on questionnaire finish note:', mErr);
+      // Always update composite live stress assessment in backend (/api/stress-assessments)
+      if (effectiveChildId) {
+        await calculateStressAssessment(effectiveChildId, clinicalReport.normalized_score, clinicalReport);
+      } else if (localToken || sbUser) {
+        const authToken = localToken || (await supabase.auth.getSession()).data?.session?.access_token;
+        if (authToken) {
+          await fetch(`${getApiHost()}/api/stress-assessments`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${authToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              final_stress_score: clinicalReport.normalized_score,
+              stress_level: clinicalReport.final_risk_level,
+              dominant_mood: clinicalReport.dominant_mood?.title || '',
+              source: 'wellness_questionnaire',
+            })
+          }).catch(() => {});
         }
       }
     } catch (err) {
@@ -567,17 +609,40 @@ export const QuestionnaireScreen = ({ navigation }) => {
     setIsSharing(true);
     setIsCounselorModalVisible(false);
 
-    // Build navigation params first, so even if storage fails, we can still navigate
+    let effectiveChildNameForNav = '';
+    let effectiveChildIdForNav = '';
+    try {
+      let tok = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+      if (!tok && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        tok = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+      }
+      if (!tok) tok = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+      if (tok && typeof atob === 'function') {
+        const parts = String(tok).split('.');
+        if (parts.length === 3) {
+          const dec = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
+          effectiveChildIdForNav = dec?.sub || '';
+          effectiveChildNameForNav = dec?.name || dec?.username || '';
+        }
+      }
+    } catch (e) {}
+
+    // Build navigation params first with verified child identity
     const navParams = {
       counselorId: counselor.user_id,
       counselorName: counselor.full_name,
+      ...(effectiveChildIdForNav ? { childId: effectiveChildIdForNav } : {}),
+      ...(effectiveChildNameForNav ? { childName: effectiveChildNameForNav } : {}),
       currentRole: 'child'
     };
 
     try {
-      let localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+      let localToken = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
       if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        localToken = window.localStorage.getItem('@alphacare_auth_token');
+        localToken = window.localStorage.getItem('@alphacare_auth_token_child') || window.localStorage.getItem('@alphacare_auth_token');
+      }
+      if (!localToken) {
+        localToken = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
       }
 
       let tokenPayload = null;

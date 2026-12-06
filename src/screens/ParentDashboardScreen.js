@@ -90,9 +90,21 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [isAptModalVisible, setIsAptModalVisible] = useState(false);
   const [selectedChildForApt, setSelectedChildForApt] = useState(null);
   const [aptDate, setAptDate] = useState(new Date(Date.now() + 86400000).toISOString().split('T')[0]);
+  const [aptTime, setAptTime] = useState('10:00 AM');
   const [aptNotes, setAptNotes] = useState('');
   const [isSubmittingApt, setIsSubmittingApt] = useState(false);
+  const [approvedCounselors, setApprovedCounselors] = useState([]);
+  const [selectedCounselorForApt, setSelectedCounselorForApt] = useState(null);
   const [showAptDatePicker, setShowAptDatePicker] = useState(false);
+  const [aptAvailability, setAptAvailability] = useState({
+    loading: false,
+    is_off: false,
+    free_slots: ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'],
+    open_slots: ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM', '03:00 PM', '04:00 PM'],
+    booked_slots: [],
+    has_custom_override: false,
+    counselorName: '',
+  });
   const [showIncidentDatePicker, setShowIncidentDatePicker] = useState(false);
 
   // Feature 1: Bullying & Safety Reporting Modal
@@ -174,6 +186,8 @@ export const ParentDashboardScreen = ({ navigation }) => {
   const [paymentHistory, setPaymentHistory] = useState([]);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [isCancellingSubscription, setIsCancellingSubscription] = useState(false);
+  const [sandboxCheckoutOrder, setSandboxCheckoutOrder] = useState(null);
+  const [sandboxPayMethod, setSandboxPayMethod] = useState('upi');
   const [isPaymentSuccessModalVisible, setIsPaymentSuccessModalVisible] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
 
@@ -273,13 +287,14 @@ export const ParentDashboardScreen = ({ navigation }) => {
         body: JSON.stringify({ planId: 'plan_premium' })
       });
 
-      if (!orderRes.ok) {
-        throw new Error('Could not initiate payment order.');
+      const orderData = await orderRes.json().catch(() => null);
+      if (!orderRes.ok || !orderData?.orderId) {
+        throw new Error(orderData?.error || 'Could not initiate payment order.');
       }
-      const orderData = await orderRes.json();
 
-      // Check if Razorpay script is on web
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      // Check if real live Razorpay keys are configured; otherwise open in-app Sandbox Test Checkout
+      const isMockKey = orderData.isMockOrder || !orderData.keyId || String(orderData.keyId).includes('mock');
+      if (!isMockKey && Platform.OS === 'web' && typeof window !== 'undefined') {
         const loadRazorpayScript = () => new Promise((resolve) => {
           if (window.Razorpay) return resolve(true);
           const script = document.createElement('script');
@@ -309,7 +324,7 @@ export const ParentDashboardScreen = ({ navigation }) => {
           };
           const rzp = new window.Razorpay(options);
           rzp.on('payment.failed', function (err) {
-            Alert.alert(t('payment.failed', 'Payment failed'), err.error?.description || 'Payment was not completed.');
+            showFeedbackAlert(t('payment.failed', 'Payment failed'), err.error?.description || 'Payment was not completed.');
             setIsProcessingPayment(false);
           });
           rzp.open();
@@ -317,19 +332,29 @@ export const ParentDashboardScreen = ({ navigation }) => {
         }
       }
 
-      // Fallback in Test / Sandbox Simulator when checkout.js is offline/blocked
-      const mockPaymentId = `pay_test_${Date.now()}`;
-      const mockSignature = `mock_sig_${Date.now()}`;
-      await verifyAndActivatePayment({
-        razorpay_order_id: orderData.orderId,
-        razorpay_payment_id: mockPaymentId,
-        razorpay_signature: mockSignature
-      }, orderData.planId);
+      // Open interactive Sandbox Test Checkout Modal instead of failing external Razorpay iframe with a mock key
+      setSandboxCheckoutOrder(orderData);
+      setIsProcessingPayment(false);
 
     } catch (err) {
-      Alert.alert(t('common.error', 'Error'), err.message || 'Payment initiation failed.');
+      showFeedbackAlert(t('common.error', 'Error'), err.message || 'Payment initiation failed.');
       setIsProcessingPayment(false);
     }
+  };
+
+  const handleConfirmSandboxPayment = async () => {
+    if (!sandboxCheckoutOrder) return;
+    const activeOrder = sandboxCheckoutOrder;
+    setIsProcessingPayment(true);
+    setSandboxCheckoutOrder(null);
+    const mockPaymentId = `pay_test_${Date.now()}`;
+    const mockSignature = `mock_sig_${Date.now()}`;
+    await verifyAndActivatePayment({
+      razorpay_order_id: activeOrder.orderId,
+      razorpay_payment_id: mockPaymentId,
+      razorpay_signature: mockSignature,
+      method: sandboxPayMethod,
+    }, activeOrder.planId);
   };
 
   const verifyAndActivatePayment = async (paymentDetails, planId) => {
@@ -349,52 +374,66 @@ export const ParentDashboardScreen = ({ navigation }) => {
         })
       });
 
-      const verifyData = await verifyRes.json();
-      if (verifyRes.ok && verifyData.success) {
-        Alert.alert(t('common.success', 'Success'), t('payment.success', 'Payment successful! Your plan is now active.'));
+      const verifyData = await verifyRes.json().catch(() => null);
+      if (verifyRes.ok && verifyData?.success) {
+        if (verifyData.subscription) {
+          setCurrentSubscription(verifyData.subscription);
+        }
         await fetchPaymentData();
+        showFeedbackAlert(t('common.success', 'Success'), t('payment.success', 'Payment successful! Your Family Premium plan is now active.'));
       } else {
-        throw new Error(verifyData.error || 'Signature verification failed.');
+        throw new Error(verifyData?.error || 'Signature verification failed.');
       }
     } catch (err) {
-      Alert.alert(t('common.error', 'Error'), err.message || 'Payment verification failed.');
+      showFeedbackAlert(t('common.error', 'Error'), err.message || 'Payment verification failed.');
     } finally {
       setIsProcessingPayment(false);
     }
   };
 
+  const performCancelSubscription = async () => {
+    setIsCancellingSubscription(true);
+    try {
+      const token = await getAuthToken();
+      const apiHost = getApiHost();
+
+      const res = await fetch(`${apiHost}/api/payments/cancel`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token || ''}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      if (res.ok) {
+        showFeedbackAlert(t('common.success', 'Success'), t('payment.cancelSuccess', 'Subscription cancelled successfully.'));
+        await fetchPaymentData();
+      } else {
+        showFeedbackAlert(t('common.error', 'Error'), 'Failed to cancel subscription.');
+      }
+    } catch (e) {
+      showFeedbackAlert(t('common.error', 'Error'), 'Failed to cancel subscription.');
+    } finally {
+      setIsCancellingSubscription(false);
+    }
+  };
+
   const handleCancelSubscription = async () => {
+    const confirmMsg = t('payment.cancelConfirm', 'Are you sure you want to cancel your Premium subscription?');
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.confirm) {
+      if (window.confirm(confirmMsg)) {
+        await performCancelSubscription();
+      }
+      return;
+    }
     Alert.alert(
       t('payment.cancelSubscription', 'Cancel Subscription'),
-      t('payment.cancelConfirm', 'Are you sure you want to cancel your Premium subscription?'),
+      confirmMsg,
       [
         { text: t('common.cancel', 'Cancel'), style: 'cancel' },
         {
           text: t('common.confirm', 'Confirm'),
           style: 'destructive',
-          onPress: async () => {
-            setIsCancellingSubscription(true);
-            try {
-              const token = await getAuthToken();
-              const apiHost = getApiHost();
-
-              const res = await fetch(`${apiHost}/api/payments/cancel`, {
-                method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${token || ''}`,
-                  'Content-Type': 'application/json'
-                }
-              });
-              if (res.ok) {
-                Alert.alert(t('common.success', 'Success'), t('payment.cancelSuccess', 'Subscription cancelled successfully.'));
-                await fetchPaymentData();
-              }
-            } catch (e) {
-              Alert.alert(t('common.error', 'Error'), 'Failed to cancel subscription.');
-            } finally {
-              setIsCancellingSubscription(false);
-            }
-          }
+          onPress: performCancelSubscription
         }
       ]
     );
@@ -491,6 +530,10 @@ export const ParentDashboardScreen = ({ navigation }) => {
       }
 
       setParentDisplayName(resolvedParentName);
+      if (resolvedParentName && Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.__ALPHACARE_ACTIVE_PORTAL_USER__ = { role: 'parent', name: resolvedParentName };
+        window.dispatchEvent(new CustomEvent('alphacare_active_user_changed', { detail: { role: 'parent', name: resolvedParentName } }));
+      }
       setCurrentUser({
         ...user,
         name: resolvedParentName,
@@ -620,19 +663,62 @@ export const ParentDashboardScreen = ({ navigation }) => {
         } catch (e) { }
 
         setAlerts(formattedAlerts);
+      }
 
-        // Fetch parent appointments
-        const { data: aptsData } = await supabase
-          .from('appointments')
-          .select('*')
-          .in('child_id', childIds)
-          .order('scheduled_at', { ascending: false });
+      // Fetch approved counselors + Parent Appointments across backend API and Supabase
+      try {
+        const apiHost = getApiHost();
+        const cRes = await fetch(`${apiHost}/api/counselors/approved`).catch(() => null);
+        if (cRes && cRes.ok) {
+          const cJson = await cRes.json().catch(() => null);
+          if (Array.isArray(cJson?.counselors)) {
+            setApprovedCounselors(cJson.counselors);
+            setSelectedCounselorForApt((prev) => prev || cJson.counselors[0] || null);
+          }
+        }
+      } catch (e) { }
 
-        const formattedApts = (aptsData || []).map(apt => {
-          const child = childProfilesList.find(p => p.user_id === apt.child_id);
-          return { ...apt, childName: child ? child.name : 'Child' };
+      try {
+        let mergedApts = [];
+        const authToken = localToken || await getAuthToken();
+        if (authToken) {
+          try {
+            const aptRes = await fetch(`${getApiHost()}/api/appointments`, {
+              headers: { 'Authorization': `Bearer ${authToken}` }
+            });
+            if (aptRes.ok) {
+              const aptJson = await aptRes.json();
+              if (Array.isArray(aptJson?.appointments)) {
+                mergedApts = aptJson.appointments;
+              }
+            }
+          } catch (e) { }
+        }
+
+        if (!localToken && childIds.length > 0) {
+          const { data: aptsData } = await supabase
+            .from('appointments')
+            .select('*')
+            .in('child_id', childIds)
+            .order('scheduled_at', { ascending: false });
+
+          (aptsData || []).forEach((apt) => {
+            if (!mergedApts.some((m) => String(m.id) === String(apt.id))) {
+              mergedApts.push(apt);
+            }
+          });
+        }
+
+        const formattedApts = mergedApts.map(apt => {
+          const child = childProfilesList.find(p => String(p.user_id) === String(apt.child_id));
+          return {
+            ...apt,
+            childName: apt.childName || (child ? child.name : 'Child')
+          };
         });
         setAppointments(formattedApts);
+      } catch (aptLoadErr) {
+        console.log('Error loading parent appointments:', aptLoadErr);
       }
 
       // Fetch strictly authorized safety reports ONLY for linked children of this parent
@@ -863,7 +949,25 @@ export const ParentDashboardScreen = ({ navigation }) => {
           }
         } catch (cErr) { }
 
-        // Attach real linked-child shared wellness report if newer or DB assessment missing
+        // Fetch unified live child summary from backend (real latest stress_assessments, 7-day moods, & assigned counselor)
+        let liveBackendSummary = null;
+        try {
+          const liveAuthToken = localToken || await getAuthToken();
+          const cTargetId = child.user_id || child.id;
+          if (liveAuthToken && cTargetId) {
+            const liveRes = await fetch(`${getApiHost()}/api/parent/child-live-summary/${encodeURIComponent(cTargetId)}`, {
+              headers: { 'Authorization': `Bearer ${liveAuthToken}` }
+            });
+            if (liveRes.ok) {
+              const liveJson = await liveRes.json().catch(() => null);
+              if (liveJson?.success) liveBackendSummary = liveJson;
+            }
+          }
+        } catch (liveErr) {
+          console.log('Child live summary note:', liveErr.message);
+        }
+
+        // Attach real linked-child shared wellness report ONLY if newer than live assessment
         const childSharedReports = linkedWellnessReports.filter(
           (r) =>
             String(r.childId || '') === String(child.user_id) ||
@@ -871,10 +975,19 @@ export const ParentDashboardScreen = ({ navigation }) => {
         );
         const childSharedReport = childSharedReports[0] || null;
         let mergedAssessment = stressData;
+
+        if (liveBackendSummary?.latestAssessment) {
+          const liveTime = new Date(liveBackendSummary.latestAssessment.created_at || 0).getTime();
+          const curTime = mergedAssessment ? new Date(mergedAssessment.created_at || 0).getTime() : 0;
+          if (!mergedAssessment || liveTime >= curTime) {
+            mergedAssessment = liveBackendSummary.latestAssessment;
+          }
+        }
+
         if (childSharedReport) {
           const repTime = new Date(childSharedReport.timestamp || childSharedReport.created_at || 0).getTime();
           const dbTime = mergedAssessment ? new Date(mergedAssessment.created_at || 0).getTime() : 0;
-          if (!mergedAssessment || repTime >= dbTime) {
+          if (!mergedAssessment || repTime > dbTime) {
             mergedAssessment = {
               stress_level: childSharedReport.riskLevel || 'Moderate',
               final_stress_score: childSharedReport.score ?? null,
@@ -883,17 +996,28 @@ export const ParentDashboardScreen = ({ navigation }) => {
               rootTriggers: childSharedReport.rootTriggers || [],
               strengths: childSharedReport.strengths || [],
               actionPlan: childSharedReport.actionPlan || [],
+              source: 'parent_shared',
               created_at: childSharedReport.timestamp || childSharedReport.created_at || new Date().toISOString()
             };
           }
         }
 
-        // Derive emotional trend and mood history from shared wellness check-ins when journal/mood DB logs are absent
-        let trendSubtitle = 'Awaiting student check-in';
-        if (journalData && journalData.length > 0) {
+        if (Array.isArray(liveBackendSummary?.moodHistory) && liveBackendSummary.moodHistory.length > 0 && liveBackendSummary.moodHistory.length >= moodHistory.length) {
+          moodHistory = liveBackendSummary.moodHistory;
+        }
+        if (!assignedCounselor && liveBackendSummary?.assignedCounselor) {
+          assignedCounselor = liveBackendSummary.assignedCounselor;
+        }
+
+        // Derive emotional trend from live backend summary when available
+        let trendSubtitle = liveBackendSummary?.journalTrend?.subtitle || 'Awaiting student check-in';
+        if (liveBackendSummary?.journalTrend?.trendText && liveBackendSummary.journalTrend.trendText !== 'Awaiting Check-in') {
+          trend = liveBackendSummary.journalTrend.trend;
+          trendText = liveBackendSummary.journalTrend.trendText;
+        } else if (journalData && journalData.length > 0) {
           trendSubtitle = 'Based on real journal & mood entries';
         } else if (childSharedReports.length > 0 || mergedAssessment) {
-          trendSubtitle = 'Based on latest shared wellness check-in';
+          trendSubtitle = 'Based on latest check-in';
           const latestRisk = String(mergedAssessment?.stress_level || childSharedReport?.riskLevel || '').trim();
           const latestMood = String(mergedAssessment?.dominant_mood || childSharedReport?.dominantMood || '').trim();
           const riskKey = latestRisk.toLowerCase();
@@ -1614,39 +1738,157 @@ export const ParentDashboardScreen = ({ navigation }) => {
     }
   };
 
+  const buildTimestampFromDateAndTime = (dateStr, timeStr) => {
+    const m = String(timeStr || '10:00 AM').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+    let hours = 10;
+    let mins = 0;
+    if (m) {
+      hours = parseInt(m[1], 10);
+      mins = parseInt(m[2], 10);
+      const mer = (m[3] || '').toUpperCase();
+      if (mer === 'PM' && hours < 12) hours += 12;
+      if (mer === 'AM' && hours === 12) hours = 0;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) {
+      const [y, mo, d] = dateStr.split('-').map(Number);
+      return new Date(y, mo - 1, d, hours, mins, 0, 0).toISOString();
+    }
+    return new Date().toISOString();
+  };
+
+  const fetchCounselorAvailabilityForApt = async (dateKey = aptDate) => {
+    setAptAvailability((prev) => ({ ...prev, loading: true }));
+    try {
+      const authToken = await getAuthToken();
+      if (!authToken) return;
+      const targetCounselor = selectedCounselorForApt || selectedChildForApt?.assignedCounselor || approvedCounselors[0] || null;
+      const cId = targetCounselor?.user_id || targetCounselor?.id || '';
+      const childIdParam = selectedChildForApt?.user_id || '';
+      const qs = new URLSearchParams({ date: dateKey });
+      if (cId) qs.append('counselorId', cId);
+      if (childIdParam) qs.append('childId', childIdParam);
+
+      const res = await fetch(`${getApiHost()}/api/counselor/availability?${qs.toString()}`, {
+        headers: { 'Authorization': `Bearer ${authToken}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        const nextOpen = Array.isArray(json.open_slots) ? json.open_slots : [];
+        setAptAvailability({
+          loading: false,
+          is_off: Boolean(json.is_off),
+          free_slots: Array.isArray(json.free_slots) ? json.free_slots : [],
+          open_slots: nextOpen,
+          booked_slots: Array.isArray(json.booked_slots) ? json.booked_slots : [],
+          has_custom_override: Boolean(json.has_custom_override),
+          counselorName: json.counselorName || targetCounselor?.full_name || targetCounselor?.name || 'Counselor',
+        });
+        if (nextOpen.length > 0 && !nextOpen.includes(aptTime)) {
+          setAptTime(nextOpen[0]);
+        } else if (nextOpen.length === 0) {
+          setAptTime('');
+        }
+        return;
+      }
+    } catch (e) {
+      console.log('Parent availability fetch note:', e.message);
+    }
+    setAptAvailability((prev) => ({ ...prev, loading: false }));
+  };
+
+  useEffect(() => {
+    if (isAptModalVisible && aptDate) {
+      fetchCounselorAvailabilityForApt(aptDate);
+    }
+  }, [isAptModalVisible, aptDate, selectedCounselorForApt?.user_id, selectedCounselorForApt?.id, selectedChildForApt?.user_id]);
+
   const handleRequestAppointment = async () => {
     if (!selectedChildForApt) {
-      Alert.alert('Selection Required', 'Please select a child.');
+      showFeedbackAlert('Selection Required', 'Please select a child.');
+      return;
+    }
+    if (aptAvailability.is_off || (aptAvailability.open_slots.length === 0 && aptAvailability.free_slots.length > 0)) {
+      showFeedbackAlert('No Open Slots', 'This counselor is unavailable or all slots are booked on the selected date. Please pick another date.');
+      return;
+    }
+    if (!aptTime) {
+      showFeedbackAlert('Select Time Slot', 'Please choose an available time slot.');
       return;
     }
     setIsSubmittingApt(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      const authToken = await getAuthToken();
+      if (!authToken) {
+        showFeedbackAlert('Session Required', 'Please sign in again to request an appointment.');
+        return;
+      }
 
-      const scheduledTimestamp = new Date(`${aptDate}T10:00:00`).toISOString();
+      const scheduledTimestamp = buildTimestampFromDateAndTime(aptDate, aptTime);
+      const targetCounselor = selectedCounselorForApt || selectedChildForApt?.assignedCounselor || approvedCounselors[0] || null;
+      const targetCounselorId = targetCounselor?.user_id || targetCounselor?.id || '';
+      const targetCounselorName = targetCounselor?.full_name || targetCounselor?.name || 'School Counselor';
 
-      const { error } = await supabase
-        .from('appointments')
-        .insert({
+      const res = await fetch(`${getApiHost()}/api/appointments`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${authToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
           child_id: selectedChildForApt.user_id,
-          parent_id: user.id,
+          childName: selectedChildForApt.name,
+          counselor_id: targetCounselorId,
+          counselorName: targetCounselorName,
+          preferred_date: aptDate,
+          preferred_time: aptTime || '10:00 AM',
           scheduled_at: scheduledTimestamp,
-          status: 'pending',
-          notes: aptNotes.trim() || 'Parent requested initial wellbeing check-in'
-        });
+          notes: aptNotes.trim() || 'Parent requested consultation session'
+        })
+      });
 
-      if (error) throw error;
+      const resJson = await res.json().catch(() => null);
+      if (!res.ok || !resJson?.success) {
+        if (res.status === 409 || res.status === 400) {
+          fetchCounselorAvailabilityForApt(aptDate);
+        }
+        throw new Error(resJson?.error || 'Unable to submit appointment request.');
+      }
 
-      Alert.alert('Session Requested', 'Your appointment request has been sent to the counselor.');
+      if (resJson.appointment) {
+        setAppointments((prev) => [resJson.appointment, ...prev.filter((a) => a.id !== resJson.appointment.id)]);
+      }
+
+      showFeedbackAlert(
+        'Session Requested 📅',
+        `Your appointment request for ${selectedChildForApt.name} on ${aptDate} (${aptTime || '10:00 AM'}) has been sent to ${resJson.appointment?.counselorName || targetCounselorName}.`
+      );
       setIsAptModalVisible(false);
       setAptNotes('');
       fetchDashboardData();
     } catch (err) {
-      Alert.alert('Request Failed', err.message || 'Unable to book session.');
+      showFeedbackAlert('Request Failed', err.message || 'Unable to book session.');
     } finally {
       setIsSubmittingApt(false);
     }
+  };
+
+  const handleCancelParentAppointment = async (aptId) => {
+    try {
+      const authToken = await getAuthToken();
+      if (!authToken) return;
+      const res = await fetch(`${getApiHost()}/api/appointments/${encodeURIComponent(aptId)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${authToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ status: 'Cancelled' })
+      });
+      if (res.ok) {
+        setAppointments((prev) => prev.map((a) => String(a.id) === String(aptId) ? { ...a, status: 'Cancelled' } : a));
+        showFeedbackAlert('Appointment Cancelled', 'The appointment request has been cancelled.');
+      }
+    } catch (e) { }
   };
 
   const handleLogout = async () => {
@@ -2306,22 +2548,57 @@ export const ParentDashboardScreen = ({ navigation }) => {
                       <Text style={styles.emptySub}>Book a check-in with the assigned school counselor whenever your child needs extra guidance.</Text>
                     </View>
                   ) : (
-                    appointments.map(apt => (
-                      <View key={apt.id} style={styles.aptCard}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Text style={{ fontSize: 16, fontWeight: '800', color: '#1E293B' }}>{apt.childName}</Text>
-                          <View style={[styles.aptBadge, { backgroundColor: apt.status === 'Confirmed' ? '#DCFCE7' : '#FEF3C7' }]}>
-                            <Text style={[styles.aptBadgeText, { color: apt.status === 'Confirmed' ? '#15803D' : '#B45309' }]}>
-                              {apt.status || 'Pending Review'}
-                            </Text>
+                    appointments.map(apt => {
+                      const st = String(apt.status || 'pending');
+                      const isConfirmed = st === 'Confirmed';
+                      const isCancelled = st === 'Cancelled';
+                      const isCompleted = st === 'Completed';
+                      const badgeBg = isConfirmed ? '#DCFCE7' : isCancelled ? '#FEE2E2' : isCompleted ? '#E0F2FE' : '#FEF3C7';
+                      const badgeColor = isConfirmed ? '#15803D' : isCancelled ? '#B91C1C' : isCompleted ? '#0369A1' : '#B45309';
+                      return (
+                        <View key={apt.id} style={styles.aptCard}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <View>
+                              <Text style={{ fontSize: 16, fontWeight: '800', color: '#1E293B' }}>{apt.childName}</Text>
+                              <Text style={{ fontSize: 12, color: '#5B48A4', fontWeight: '700', marginTop: 2 }}>
+                                🩺 With {apt.counselorName || 'Assigned Counselor'}
+                              </Text>
+                            </View>
+                            <View style={[styles.aptBadge, { backgroundColor: badgeBg }]}>
+                              <Text style={[styles.aptBadgeText, { color: badgeColor }]}>
+                                {st === 'pending' ? 'Pending Counselor Approval' : st}
+                              </Text>
+                            </View>
                           </View>
+                          <Text style={styles.aptTimeText}>
+                            📅 {apt.preferred_date || new Date(apt.scheduled_at).toLocaleDateString()} • ⏰ {apt.preferred_time || new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </Text>
+                          {apt.notes ? <Text style={styles.aptNotesText}>{apt.notes}</Text> : null}
+                          {apt.counselor_notes ? (
+                            <Text style={{ fontSize: 12, color: '#047857', fontWeight: '700', marginTop: 4 }}>
+                              Counselor Note: {apt.counselor_notes}
+                            </Text>
+                          ) : null}
+                          {!isCancelled && !isCompleted && (
+                            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                              {isConfirmed && apt.meeting_link ? (
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563EB' }}>
+                                  🎥 Video session link confirmed in {apt.childName}'s Counselor Chat
+                                </Text>
+                              ) : null}
+                              {(st === 'pending' || st === 'New') && (
+                                <TouchableOpacity
+                                  style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}
+                                  onPress={() => handleCancelParentAppointment(apt.id)}
+                                >
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#B91C1C' }}>Cancel Request</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
                         </View>
-                        <Text style={styles.aptTimeText}>
-                          Date: {new Date(apt.scheduled_at).toLocaleDateString()} at {new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </Text>
-                        {apt.notes ? <Text style={styles.aptNotesText}>{apt.notes}</Text> : null}
-                      </View>
-                    ))
+                      );
+                    })
                   )}
                 </View>
               )}
@@ -2849,6 +3126,35 @@ export const ParentDashboardScreen = ({ navigation }) => {
 
             <Text style={styles.modalChildSub}>Child: <Text style={{ fontWeight: '800' }}>{selectedChildForApt?.name}</Text></Text>
 
+            {approvedCounselors.length > 0 && (
+              <>
+                <Text style={styles.formLabel}>Select Counselor</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  {approvedCounselors.map((c) => {
+                    const isSel = String(selectedCounselorForApt?.user_id || '') === String(c.user_id || '');
+                    return (
+                      <TouchableOpacity
+                        key={c.user_id}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 7,
+                          borderRadius: 10,
+                          borderWidth: 1.5,
+                          borderColor: isSel ? '#5B48A4' : '#E2E8F0',
+                          backgroundColor: isSel ? '#ECE8F9' : '#FFFFFF',
+                        }}
+                        onPress={() => setSelectedCounselorForApt(c)}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: isSel ? '#5B48A4' : '#334155' }}>
+                          🩺 {c.full_name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+
             <Text style={styles.formLabel}>Preferred Date</Text>
             <TouchableOpacity
               style={[styles.modalInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FAF5FF', borderColor: '#DDD6FE' }]}
@@ -2870,6 +3176,53 @@ export const ParentDashboardScreen = ({ navigation }) => {
               onClose={() => setShowAptDatePicker(false)}
             />
 
+            <Text style={styles.formLabel}>
+              Counselor Free Time Slots ({aptDate})
+            </Text>
+            {aptAvailability.loading ? (
+              <ActivityIndicator size="small" color="#5B48A4" style={{ marginVertical: 8 }} />
+            ) : aptAvailability.is_off ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#991B1B' }}>
+                  🚫 Counselor is unavailable on {aptDate}. Please select another date.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {aptAvailability.free_slots.map((slot) => {
+                    const isOpen = aptAvailability.open_slots.includes(slot);
+                    const isSelected = isOpen && aptTime === slot;
+                    return (
+                      <TouchableOpacity
+                        key={slot}
+                        disabled={!isOpen}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: !isOpen ? '#E2E8F0' : isSelected ? '#5B48A4' : '#C4B5FD',
+                          backgroundColor: !isOpen ? '#F1F5F9' : isSelected ? '#ECE8F9' : '#FFFFFF',
+                          opacity: !isOpen ? 0.65 : 1,
+                        }}
+                        onPress={() => setAptTime(slot)}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: !isOpen ? '#94A3B8' : isSelected ? '#5B48A4' : '#475569' }}>
+                          {!isOpen ? `🔒 ${slot} (Booked)` : isSelected ? `✓ ${slot}` : slot}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {aptAvailability.free_slots.length === 0 && (
+                  <Text style={{ fontSize: 12, color: '#B45309', marginTop: 4 }}>
+                    No free slots published for this date yet. Please try another date.
+                  </Text>
+                )}
+              </View>
+            )}
+
             <Text style={styles.formLabel}>Reason / Notes for Counselor</Text>
             <TextInput
               style={[styles.modalInput, { height: 80, textAlignVertical: 'top' }]}
@@ -2881,6 +3234,84 @@ export const ParentDashboardScreen = ({ navigation }) => {
 
             <TouchableOpacity style={[styles.modalSubmitBtn, { backgroundColor: '#7C3AED' }]} disabled={isSubmittingApt} onPress={handleRequestAppointment}>
               {isSubmittingApt ? <ActivityIndicator color="#FFF" /> : <Text style={styles.modalSubmitText}>{t('parentDashboard.submitAppointment', 'Submit Appointment Request')}</Text>}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ================= MODAL: SANDBOX TEST CHECKOUT (M12) ================= */}
+      <Modal
+        visible={!!sandboxCheckoutOrder}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setSandboxCheckoutOrder(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxWidth: 440 }]}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>💳 AlphaCare Test Checkout</Text>
+                <Text style={{ fontSize: 11.5, color: '#6F687D', marginTop: 2 }}>
+                  Sandbox Mode • No real money is charged
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSandboxCheckoutOrder(null)}>
+                <Text style={styles.modalClose}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ backgroundColor: '#ECE8F9', borderRadius: 12, padding: 14, marginBottom: 14, borderWidth: 1, borderColor: '#D9CFF2' }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#29243A' }}>
+                  {sandboxCheckoutOrder?.planName || 'Family Premium Plan'}
+                </Text>
+                <View style={{ backgroundColor: '#5B48A4', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '900' }}>TEST MODE</Text>
+                </View>
+              </View>
+              <Text style={{ fontSize: 22, fontWeight: '900', color: '#5B48A4', marginTop: 6 }}>
+                ₹{((sandboxCheckoutOrder?.amount || 49900) / 100).toFixed(0)} <Text style={{ fontSize: 12, fontWeight: '600', color: '#6F687D' }}>/ month</Text>
+              </Text>
+              <Text style={{ fontSize: 11, color: '#6F687D', marginTop: 4 }}>
+                Order ID: {sandboxCheckoutOrder?.orderId}
+              </Text>
+            </View>
+
+            <Text style={styles.formLabel}>Select Test Payment Method</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
+              {[
+                { id: 'upi', label: '📱 Test UPI' },
+                { id: 'card', label: '💳 Test Card' },
+                { id: 'netbanking', label: '🏦 NetBanking' },
+              ].map((m) => (
+                <TouchableOpacity
+                  key={m.id}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 9,
+                    borderRadius: 10,
+                    borderWidth: 1.5,
+                    borderColor: sandboxPayMethod === m.id ? '#5B48A4' : '#E2E8F0',
+                    backgroundColor: sandboxPayMethod === m.id ? '#ECE8F9' : '#FFFFFF',
+                    alignItems: 'center',
+                  }}
+                  onPress={() => setSandboxPayMethod(m.id)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: sandboxPayMethod === m.id ? '#5B48A4' : '#475569' }}>
+                    {m.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TouchableOpacity
+              style={[styles.modalSubmitBtn, { backgroundColor: '#5B48A4' }]}
+              onPress={handleConfirmSandboxPayment}
+              disabled={isProcessingPayment}
+            >
+              <Text style={styles.modalSubmitText}>
+                ✓ Pay ₹{((sandboxCheckoutOrder?.amount || 49900) / 100).toFixed(0)} & Activate Premium
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -3861,6 +4292,11 @@ export const ParentDashboardScreen = ({ navigation }) => {
                     ]}
                   />
                 </View>
+                {child.latestAssessment?.created_at && (
+                  <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 6, fontWeight: '600' }}>
+                    {child.latestAssessment?.source === 'parent_shared' ? 'Shared Snapshot' : 'Live Telemetry'} • {new Date(child.latestAssessment.created_at).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                )}
               </>
             ) : (
               <>

@@ -103,6 +103,15 @@ export const StaffLoginScreen = ({ navigation }) => {
         const beJson = await beRes.json().catch(() => null);
         if (beRes.ok && beJson?.token) {
           adminJwt = beJson.token;
+        } else if (data.session?.access_token) {
+          const refRes = await fetch(`${getApiHost()}/api/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${data.session.access_token}` },
+          });
+          const refJson = await refRes.json().catch(() => null);
+          if (refRes.ok && refJson?.token) {
+            adminJwt = refJson.token;
+          }
         }
       } catch (e) { }
 

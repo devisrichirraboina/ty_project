@@ -21,7 +21,7 @@ import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { LanguageDropdown } from '../components/LanguageDropdown';
-import { loadUnifiedChildStats } from '../services/streakService';
+import { loadUnifiedChildStats, recordChildActivity } from '../services/streakService';
 
 export const StressBustersScreen = ({ navigation }) => {
   const { t } = useTranslation();
@@ -390,6 +390,12 @@ export const StressBustersScreen = ({ navigation }) => {
     : ALL_GAMES.filter(g => g.category === selectedCategory);
 
   const handleLaunchGame = (game) => {
+    recordChildActivity({
+      activity_id: game.id || 'stress_buster',
+      activity_title: game.title || 'Mindfulness Game',
+      category: game.category || 'Stress Busters',
+      duration_seconds: 180,
+    });
     if (game.screen) {
       navigation.navigate(game.screen);
     } else if (game.miniGame) {

@@ -27,6 +27,7 @@ export const AdminDashboardScreen = ({ navigation }) => {
 
   // Active Tab: 'overview' | 'counselors' | 'telemetry' | 'alerts' | 'system'
   const [activeTab, setActiveTab] = useState('overview');
+  const [counselorSubTab, setCounselorSubTab] = useState('requests'); // 'requests' | 'approved'
   const [searchQuery, setSearchQuery] = useState('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
@@ -105,27 +106,83 @@ export const AdminDashboardScreen = ({ navigation }) => {
     }
   };
 
+  const isJwtValid = (jwtToken, minBufferMs = 30000) => {
+    const payload = decodeAdminJwt(jwtToken);
+    if (!payload) return false;
+    if (!payload.exp) return true;
+    return payload.exp * 1000 > Date.now() + minBufferMs;
+  };
+
+  const saveAdminAuthToken = async (tok) => {
+    if (!tok) return;
+    try {
+      await AsyncStorage.setItem('@alphacare_auth_token_admin', tok);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('@alphacare_auth_token_admin', tok);
+      }
+    } catch (e) { }
+  };
+
+  const exchangeForBackendAdminToken = async (validBearerToken) => {
+    try {
+      const res = await fetch(`${getApiHost()}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${validBearerToken}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.token && String(json?.role || '').toLowerCase() === 'admin') {
+        await saveAdminAuthToken(json.token);
+        return json.token;
+      }
+    } catch (e) { }
+    return null;
+  };
+
   const getAdminAuthToken = async () => {
     try {
       let scopedTok = await AsyncStorage.getItem('@alphacare_auth_token_admin');
       if (!scopedTok && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         scopedTok = window.localStorage.getItem('@alphacare_auth_token_admin');
       }
-      if (scopedTok) return scopedTok;
+      if (scopedTok && isJwtValid(scopedTok)) {
+        // Proactively renew if less than 24h left
+        const p = decodeAdminJwt(scopedTok);
+        if (p?.exp && p.exp * 1000 - Date.now() < 24 * 60 * 60 * 1000) {
+          exchangeForBackendAdminToken(scopedTok).catch(() => {});
+        }
+        return scopedTok;
+      }
     } catch (e) { }
+
+    // Recover silently from active/refreshable Supabase admin session
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      let { data: { session } } = await supabase.auth.getSession();
+      if (!session || !isJwtValid(session.access_token)) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        if (refreshed?.data?.session) {
+          session = refreshed.data.session;
+        }
+      }
       const sbRole = String(session?.user?.app_metadata?.role || '').toLowerCase();
-      if (session?.access_token && sbRole === 'admin') return session.access_token;
+      if (session?.access_token && sbRole === 'admin' && isJwtValid(session.access_token)) {
+        const freshBackendTok = await exchangeForBackendAdminToken(session.access_token);
+        if (freshBackendTok) return freshBackendTok;
+        await saveAdminAuthToken(session.access_token);
+        return session.access_token;
+      }
     } catch (e) { }
+
     try {
       let localTok = await AsyncStorage.getItem('@alphacare_auth_token');
       if (!localTok && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         localTok = window.localStorage.getItem('@alphacare_auth_token');
       }
-      if (localTok) {
+      if (localTok && isJwtValid(localTok)) {
         const p = decodeAdminJwt(localTok);
-        if (String(p?.role || '').toLowerCase() === 'admin') return localTok;
+        if (String(p?.role || '').toLowerCase() === 'admin') {
+          await saveAdminAuthToken(localTok);
+          return localTok;
+        }
       }
       return null;
     } catch (e) {
@@ -185,20 +242,31 @@ export const AdminDashboardScreen = ({ navigation }) => {
 
       if (token) {
         try {
-          const [statsRes, counselorsRes] = await Promise.all([
-            fetch(`${apiHost}/api/admin/stats`, {
-              headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-              },
-            }),
-            fetch(`${apiHost}/api/admin/counselors`, {
-              headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-              },
-            }),
-          ]);
+          const fetchAdminEndpoints = async (bearerToken) => {
+            const headers = {
+              'Authorization': `Bearer ${bearerToken}`,
+              'Content-Type': 'application/json',
+            };
+            return Promise.all([
+              fetch(`${apiHost}/api/admin/stats`, { headers }),
+              fetch(`${apiHost}/api/admin/counselors`, { headers }),
+            ]);
+          };
+
+          let [statsRes, counselorsRes] = await fetchAdminEndpoints(token);
+
+          if (statsRes.status === 401) {
+            try {
+              await AsyncStorage.removeItem('@alphacare_auth_token_admin');
+              if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+                window.localStorage.removeItem('@alphacare_auth_token_admin');
+              }
+            } catch (e) { }
+            const recoveredToken = await getAdminAuthToken();
+            if (recoveredToken && recoveredToken !== token) {
+              [statsRes, counselorsRes] = await fetchAdminEndpoints(recoveredToken);
+            }
+          }
 
           const statsJson = await statsRes.json().catch(() => null);
           if (statsRes.ok && statsJson?.success) {
@@ -453,6 +521,8 @@ export const AdminDashboardScreen = ({ navigation }) => {
   };
 
   const pendingCount = counselorApplications.filter(a => a.application_status === 'pending' || !a.application_status).length;
+  const requestsTotalCount = counselorApplications.filter(a => a.application_status !== 'approved').length;
+  const approvedTotalCount = counselorApplications.filter(a => a.application_status === 'approved').length;
 
   const filteredApplications = counselorApplications.filter(app => {
     if (!searchQuery.trim()) return true;
@@ -464,6 +534,129 @@ export const AdminDashboardScreen = ({ navigation }) => {
       app.specialization?.toLowerCase().includes(query)
     );
   });
+
+  const requestApplications = filteredApplications
+    .filter(a => a.application_status !== 'approved')
+    .sort((a, b) => {
+      const rank = (s) => (!s || s === 'pending' ? 0 : 1);
+      return rank(a.application_status) - rank(b.application_status);
+    });
+  const approvedApplications = filteredApplications.filter(a => a.application_status === 'approved');
+  const activeCounselorList = counselorSubTab === 'approved' ? approvedApplications : requestApplications;
+
+  const renderCounselorCard = (app) => {
+    const isApproved = app.application_status === 'approved';
+    const isRejected = app.application_status === 'rejected';
+    return (
+      <View key={app.user_id} style={styles.fullDoctorCard}>
+        {/* Top Row: Doctor Info & Status */}
+        <View style={styles.doctorHeaderRow}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+            <View style={styles.doctorLargeAvatar}>
+              <Text style={{ fontSize: 22 }}>{isApproved ? '🩺' : '👨‍⚕️'}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={styles.doctorCardName}>{app.full_name}</Text>
+                <View style={[
+                  styles.statusBadge,
+                  isApproved ? styles.statusBadgeApproved : isRejected ? styles.statusBadgeRejected : styles.statusBadgePending
+                ]}>
+                  <Text style={[
+                    styles.statusBadgeText,
+                    isApproved ? styles.statusTextApproved : isRejected ? styles.statusTextRejected : styles.statusTextPending
+                  ]}>
+                    {app.application_status || 'pending'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.doctorEmailText}>{app.email || 'Email not provided'}</Text>
+            </View>
+          </View>
+
+          {/* Action Buttons */}
+          <View style={styles.actionButtonGroup}>
+            {!isApproved ? (
+              <>
+                {!isRejected && (
+                  <TouchableOpacity
+                    style={styles.rejectOutlineBtn}
+                    onPress={() => updateCounselorApplication(app.user_id, 'rejected')}
+                  >
+                    <Text style={styles.rejectOutlineBtnText}>Reject</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  style={styles.approvePrimaryBtn}
+                  onPress={() => updateCounselorApplication(app.user_id, 'approved')}
+                >
+                  <Text style={styles.approvePrimaryBtnText}>✓ Approve Doctor</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <TouchableOpacity
+                style={styles.rejectOutlineBtn}
+                onPress={() => updateCounselorApplication(app.user_id, 'rejected')}
+              >
+                <Text style={styles.rejectOutlineBtnText}>Revoke Access</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        {/* Compact Credentials Strip */}
+        <View style={styles.credentialsGrid}>
+          <View style={styles.credBox}>
+            <Text style={styles.credLabel}>QUALIFICATION</Text>
+            <Text style={styles.credValue}>{app.qualification || 'Psychologist / MD'}</Text>
+          </View>
+          <View style={styles.credBox}>
+            <Text style={styles.credLabel}>SPECIALIZATION</Text>
+            <Text style={styles.credValue}>{app.specialization || 'Youth Mental Health'}</Text>
+          </View>
+          <View style={styles.credBox}>
+            <Text style={styles.credLabel}>EXPERIENCE</Text>
+            <Text style={styles.credValue}>{app.experience ? `${app.experience} Years` : '5+ Years'}</Text>
+          </View>
+          <View style={styles.credBox}>
+            <Text style={styles.credLabel}>CONTACT PHONE</Text>
+            <Text style={styles.credValue}>{app.phone || 'Verified'}</Text>
+          </View>
+          <View style={styles.credBox}>
+            <Text style={styles.credLabel}>LICENSE / REG NO.</Text>
+            <Text style={styles.credValue}>{app.license_number || 'Not provided'}</Text>
+          </View>
+        </View>
+
+        {/* Clean Medical Document Bar */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => handleViewLicense(app)}
+          style={styles.documentViewerCard}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+            <View style={styles.docIconBox}>
+              <Text style={{ fontSize: 18 }}>📑</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.docTitle}>
+                {app.document?.name || 'Medical_License_Degree_Certificate.pdf'}
+              </Text>
+              <Text style={styles.docSub}>
+                {app.document?.size ? `Size: ${app.document.size} • Medical License Document` : 'Medical License Document Attached'}
+              </Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            style={styles.viewLicenseBtn}
+            onPress={() => handleViewLicense(app)}
+          >
+            <Text style={styles.viewLicenseBtnText}>👁️ View License</Text>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </View>
+    );
+  };
 
   const totalStressSamples = (stressDist.Low + stressDist.Moderate + stressDist.High + stressDist.Critical) || 1;
 
@@ -698,7 +891,7 @@ export const AdminDashboardScreen = ({ navigation }) => {
                     <View style={styles.heroActionCluster}>
                       <TouchableOpacity
                         style={styles.heroCtaBtn}
-                        onPress={() => setActiveTab('counselors')}
+                        onPress={() => { setCounselorSubTab('requests'); setActiveTab('counselors'); }}
                       >
                         <Text style={styles.heroCtaBtnText}>Review Doctors ({pendingCount} Pending)</Text>
                       </TouchableOpacity>
@@ -874,7 +1067,7 @@ export const AdminDashboardScreen = ({ navigation }) => {
                       </View>
                       <TouchableOpacity
                         style={styles.primarySmallBtn}
-                        onPress={() => setActiveTab('counselors')}
+                        onPress={() => { setCounselorSubTab('requests'); setActiveTab('counselors'); }}
                       >
                         <Text style={styles.primarySmallBtnText}>View Full Verification Hub →</Text>
                       </TouchableOpacity>
@@ -944,9 +1137,9 @@ export const AdminDashboardScreen = ({ navigation }) => {
                 <View style={styles.cardPanel}>
                   <View style={styles.cardPanelHeader}>
                     <View>
-                      <Text style={styles.cardPanelTitle}>🩺 Counselor & Medical License Review</Text>
+                      <Text style={styles.cardPanelTitle}>🩺 Counselor Directory & Approval Queue</Text>
                       <Text style={styles.cardPanelSub}>
-                        Verify degrees, medical licenses, and experience before granting clinical access.
+                        Manage approved clinical counselors separately from pending license requests.
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -956,12 +1149,67 @@ export const AdminDashboardScreen = ({ navigation }) => {
                     </View>
                   </View>
 
+                  {/* Two-Part Segmented Tabs: Requests vs Approved Counselors */}
+                  <View style={styles.counselorSubTabBar}>
+                    <TouchableOpacity
+                      style={[
+                        styles.counselorSubTabBtn,
+                        counselorSubTab === 'requests' && styles.counselorSubTabBtnActive
+                      ]}
+                      onPress={() => setCounselorSubTab('requests')}
+                    >
+                      <Text style={[
+                        styles.counselorSubTabText,
+                        counselorSubTab === 'requests' && styles.counselorSubTabTextActive
+                      ]}>
+                        📋 Approval Requests
+                      </Text>
+                      <View style={[
+                        styles.counselorSubTabCountPill,
+                        counselorSubTab === 'requests' && styles.counselorSubTabCountPillActive
+                      ]}>
+                        <Text style={[
+                          styles.counselorSubTabCountText,
+                          counselorSubTab === 'requests' && styles.counselorSubTabCountTextActive
+                        ]}>
+                          {requestsTotalCount}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.counselorSubTabBtn,
+                        counselorSubTab === 'approved' && styles.counselorSubTabBtnActive
+                      ]}
+                      onPress={() => setCounselorSubTab('approved')}
+                    >
+                      <Text style={[
+                        styles.counselorSubTabText,
+                        counselorSubTab === 'approved' && styles.counselorSubTabTextActive
+                      ]}>
+                        ✅ Approved Counselors
+                      </Text>
+                      <View style={[
+                        styles.counselorSubTabCountPill,
+                        counselorSubTab === 'approved' && styles.counselorSubTabCountPillActive
+                      ]}>
+                        <Text style={[
+                          styles.counselorSubTabCountText,
+                          counselorSubTab === 'approved' && styles.counselorSubTabCountTextActive
+                        ]}>
+                          {approvedTotalCount}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  </View>
+
                   {/* Search Bar */}
                   <View style={styles.searchBarBox}>
                     <Text style={{ fontSize: 16, color: '#6F687D' }}>🔍</Text>
                     <TextInput
                       style={styles.searchInput}
-                      placeholder="Search counselor by name, email, qualification or specialization..."
+                      placeholder={counselorSubTab === 'approved' ? 'Search approved counselors by name, email or specialization...' : 'Search approval requests by name, email or specialization...'}
                       placeholderTextColor="#6F687D"
                       value={searchQuery}
                       onChangeText={setSearchQuery}
@@ -973,121 +1221,23 @@ export const AdminDashboardScreen = ({ navigation }) => {
                     )}
                   </View>
 
-                  {filteredApplications.length === 0 ? (
+                  {activeCounselorList.length === 0 ? (
                     <View style={styles.emptyCardBox}>
-                      <Text style={{ fontSize: 36, marginBottom: 8 }}>🩺</Text>
-                      <Text style={styles.emptyTitle}>No counselor applications match your search</Text>
+                      <Text style={{ fontSize: 36, marginBottom: 8 }}>{counselorSubTab === 'approved' ? '✅' : '📋'}</Text>
+                      <Text style={styles.emptyTitle}>
+                        {counselorSubTab === 'approved'
+                          ? (searchQuery.trim() ? 'No approved counselors match your search' : 'No approved counselors yet')
+                          : (searchQuery.trim() ? 'No approval requests match your search' : 'No pending or rejected counselor requests')}
+                      </Text>
                       <Text style={styles.emptySub}>
-                        When doctors register with medical licenses, their credentials appear here for verification.
+                        {counselorSubTab === 'approved'
+                          ? 'Approved doctors from the Approval Requests tab will appear here.'
+                          : 'New doctor registrations and unapproved applications appear here for review.'}
                       </Text>
                     </View>
                   ) : (
-                    <View style={{ gap: 16 }}>
-                      {filteredApplications.map((app) => (
-                        <View key={app.user_id} style={styles.fullDoctorCard}>
-                          {/* Top Row: Doctor Info & Status */}
-                          <View style={styles.doctorHeaderRow}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 }}>
-                              <View style={styles.doctorLargeAvatar}>
-                                <Text style={{ fontSize: 24 }}>👨‍⚕️</Text>
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                  <Text style={styles.doctorCardName}>{app.full_name}</Text>
-                                  <View style={[
-                                    styles.statusBadge,
-                                    app.application_status === 'approved' ? styles.statusBadgeApproved : app.application_status === 'rejected' ? styles.statusBadgeRejected : styles.statusBadgePending
-                                  ]}>
-                                    <Text style={[
-                                      styles.statusBadgeText,
-                                      app.application_status === 'approved' ? styles.statusTextApproved : app.application_status === 'rejected' ? styles.statusTextRejected : styles.statusTextPending
-                                    ]}>
-                                      {app.application_status || 'pending'}
-                                    </Text>
-                                  </View>
-                                </View>
-                                <Text style={styles.doctorEmailText}>{app.email || 'Email not provided'}</Text>
-                              </View>
-                            </View>
-
-                            {/* Action Buttons */}
-                            <View style={styles.actionButtonGroup}>
-                              {app.application_status !== 'rejected' && (
-                                <TouchableOpacity
-                                  style={styles.rejectOutlineBtn}
-                                  onPress={() => updateCounselorApplication(app.user_id, 'rejected')}
-                                >
-                                  <Text style={styles.rejectOutlineBtnText}>Reject</Text>
-                                </TouchableOpacity>
-                              )}
-                              {app.application_status !== 'approved' && (
-                                <TouchableOpacity
-                                  style={styles.approvePrimaryBtn}
-                                  onPress={() => updateCounselorApplication(app.user_id, 'approved')}
-                                >
-                                  <Text style={styles.approvePrimaryBtnText}>✓ Approve Doctor</Text>
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          </View>
-
-                          {/* Credentials Grid */}
-                          <View style={styles.credentialsGrid}>
-                            <View style={styles.credBox}>
-                              <Text style={styles.credLabel}>QUALIFICATION</Text>
-                              <Text style={styles.credValue}>{app.qualification || 'Psychologist / MD'}</Text>
-                            </View>
-                            <View style={styles.credBox}>
-                              <Text style={styles.credLabel}>SPECIALIZATION</Text>
-                              <Text style={styles.credValue}>{app.specialization || 'Youth Mental Health'}</Text>
-                            </View>
-                            <View style={styles.credBox}>
-                              <Text style={styles.credLabel}>EXPERIENCE</Text>
-                              <Text style={styles.credValue}>{app.experience ? `${app.experience} Years` : '5+ Years'}</Text>
-                            </View>
-                            <View style={styles.credBox}>
-                              <Text style={styles.credLabel}>CONTACT PHONE</Text>
-                              <Text style={styles.credValue}>{app.phone || 'Verified'}</Text>
-                            </View>
-                            <View style={styles.credBox}>
-                              <Text style={styles.credLabel}>LICENSE / REG NO.</Text>
-                              <Text style={styles.credValue}>{app.license_number || 'Not provided'}</Text>
-                            </View>
-                          </View>
-
-                          {/* Uploaded Medical Document Card */}
-                          <TouchableOpacity
-                            activeOpacity={0.85}
-                            onPress={() => handleViewLicense(app)}
-                            style={styles.documentViewerCard}
-                          >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                              <View style={styles.docIconBox}>
-                                <Text style={{ fontSize: 20 }}>📑</Text>
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.docTitle}>
-                                  {app.document?.name || 'Medical_License_Degree_Certificate.pdf'}
-                                </Text>
-                                <Text style={styles.docSub}>
-                                  {app.document?.size ? `Size: ${app.document.size} • Tap View License to inspect` : 'Verified Medical Certificate • Tap View License to inspect'}
-                                </Text>
-                              </View>
-                            </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                              <TouchableOpacity
-                                style={styles.viewLicenseBtn}
-                                onPress={() => handleViewLicense(app)}
-                              >
-                                <Text style={styles.viewLicenseBtnText}>👁️ View License</Text>
-                              </TouchableOpacity>
-                              <View style={styles.docVerifiedPill}>
-                                <Text style={styles.docVerifiedPillText}>✓ License Attached</Text>
-                              </View>
-                            </View>
-                          </TouchableOpacity>
-                        </View>
-                      ))}
+                    <View style={{ gap: 14 }}>
+                      {activeCounselorList.map((app) => renderCounselorCard(app))}
                     </View>
                   )}
                 </View>
@@ -2042,6 +2192,54 @@ const styles = StyleSheet.create({
   },
 
   // SEARCH & FULL DOCTOR CARDS
+  counselorSubTabBar: {
+    flexDirection: 'row',
+    gap: 10,
+    backgroundColor: '#ECE8F9',
+    borderWidth: 1,
+    borderColor: '#E8E3F0',
+    borderRadius: 12,
+    padding: 5,
+    marginBottom: 14,
+  },
+  counselorSubTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+  },
+  counselorSubTabBtnActive: {
+    backgroundColor: '#5B48A4',
+  },
+  counselorSubTabText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#29243A',
+  },
+  counselorSubTabTextActive: {
+    color: '#FFFFFF',
+  },
+  counselorSubTabCountPill: {
+    backgroundColor: '#D9CFF2',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  counselorSubTabCountPillActive: {
+    backgroundColor: '#7D64C0',
+  },
+  counselorSubTabCountText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#5B48A4',
+  },
+  counselorSubTabCountTextActive: {
+    color: '#FFFFFF',
+  },
   searchBarBox: {
     flexDirection: 'row',
     alignItems: 'center',

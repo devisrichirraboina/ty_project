@@ -10,6 +10,7 @@ import {
   Platform,
   ImageBackground,
   Image,
+  Alert,
   useWindowDimensions,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -17,6 +18,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../services/supabaseClient';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole } from '../services/authGuard';
+import { syncAndLoadChildMoods } from '../services/streakService';
 import { ChildSidebar } from '../components/ChildSidebar';
 import { AppIcon } from '../components/icons/AppIcon';
 import { LanguageDropdown } from '../components/LanguageDropdown';
@@ -160,16 +162,13 @@ export const ChatbotScreen = ({ navigation, route }) => {
       try {
         let detectedMood = route.params?.initialMood || null;
         if (!detectedMood) {
-          const rawMoods = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-          if (rawMoods) {
-            const parsed = JSON.parse(rawMoods);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              const latest = parsed[parsed.length - 1];
-              const entryTime = new Date(latest.created_at || latest.date).getTime();
-              // Only claim emotion if recorded within the last 24 hours
-              if (Date.now() - entryTime <= 24 * 60 * 60 * 1000 && latest.mood) {
-                detectedMood = latest.mood;
-              }
+          const parsed = await syncAndLoadChildMoods().catch(() => []);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const latest = parsed[parsed.length - 1];
+            const entryTime = new Date(latest.created_at || latest.date).getTime();
+            // Only claim emotion if recorded within the last 24 hours
+            if (Date.now() - entryTime <= 24 * 60 * 60 * 1000 && latest.mood) {
+              detectedMood = latest.mood;
             }
           }
         }
@@ -204,6 +203,7 @@ export const ChatbotScreen = ({ navigation, route }) => {
   }, [currentLangCode, recentMood, childName]);
 
   const [inputText, setInputText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState(null);
   const [showHelpline, setShowHelpline] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [askedQuestionIds, setAskedQuestionIds] = useState([]);
@@ -371,13 +371,45 @@ export const ChatbotScreen = ({ navigation, route }) => {
 
       let hasLocalToken = false;
       try {
-        let localToken = await AsyncStorage.getItem('@alphacare_auth_token');
+        let childToken = (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage)
+          ? window.sessionStorage.getItem('@alphacare_tab_auth_token_child')
+          : null;
+        if (!childToken) childToken = await AsyncStorage.getItem('@alphacare_auth_token_child');
+        if (!childToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          childToken = window.localStorage.getItem('@alphacare_auth_token_child');
+        }
+        if (!resolvedName && Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+          const tabName = window.sessionStorage.getItem('@alphacare_tab_child_name');
+          if (tabName && !isInvalidChildName(tabName)) resolvedName = tabName.trim();
+        }
+        let localToken = childToken || await AsyncStorage.getItem('@alphacare_auth_token');
         if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
           localToken = window.localStorage.getItem('@alphacare_auth_token');
         }
         hasLocalToken = Boolean(localToken);
 
-        let activeEmail = await AsyncStorage.getItem('@alphacare_active_user_email');
+        // Highest priority: verified child JWT token name / scoped nickname
+        if (!resolvedName && childToken && typeof atob === 'function') {
+          try {
+            const p = String(childToken).split('.')[1];
+            if (p) {
+              const dec = JSON.parse(decodeURIComponent(escape(atob(p.replace(/-/g, '+').replace(/_/g, '/')))));
+              const nickKey = dec?.sub ? `@alphacare_child_nickname_${dec.sub}` : null;
+              const nick = nickKey ? (await AsyncStorage.getItem(nickKey).catch(() => null)) : null;
+              const tName = nick || dec?.name || dec?.username;
+              if (tName && !isInvalidChildName(tName)) resolvedName = String(tName).trim();
+            }
+          } catch (e) {}
+        }
+        if (!resolvedName) {
+          let cName = await AsyncStorage.getItem('@alphacare_child_name').catch(() => null);
+          if (!cName && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            cName = window.localStorage.getItem('@alphacare_child_name');
+          }
+          if (cName && !isInvalidChildName(cName)) resolvedName = cName.trim();
+        }
+
+        let activeEmail = await AsyncStorage.getItem('@alphacare_child_email') || await AsyncStorage.getItem('@alphacare_active_user_email');
         let activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
         if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
           if (!activeEmail) activeEmail = window.localStorage.getItem('@alphacare_active_user_email');
@@ -597,22 +629,105 @@ export const ChatbotScreen = ({ navigation, route }) => {
 
   const API_BASE_URL = getApiHost();
 
+  const formatAttachmentSize = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handlePickAttachment = () => {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*,.pdf,.txt,.csv,.md,.doc,.docx';
+      fileInput.onchange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) {
+          Alert.alert('File Too Large', 'Please choose an image or file smaller than 5 MB.');
+          return;
+        }
+        const sizeText = formatAttachmentSize(file.size);
+        const isImg = String(file.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name || '');
+        const isPlainText = String(file.type || '').startsWith('text/') || /\.(txt|md|csv)$/i.test(file.name || '');
+
+        if (isImg) {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            setPendingAttachment({
+              type: 'image',
+              uri: ev.target?.result || '',
+              fileName: file.name || 'image.png',
+              mimeType: file.type || 'image/png',
+              sizeText,
+            });
+          };
+          reader.readAsDataURL(file);
+        } else if (isPlainText) {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            const rawText = typeof ev.target?.result === 'string' ? ev.target.result : '';
+            setPendingAttachment({
+              type: 'file',
+              fileName: file.name || 'document.txt',
+              mimeType: file.type || 'text/plain',
+              sizeText,
+              textExcerpt: rawText.slice(0, 1200),
+            });
+          };
+          reader.readAsText(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            setPendingAttachment({
+              type: 'file',
+              uri: ev.target?.result || '',
+              fileName: file.name || 'document.pdf',
+              mimeType: file.type || 'application/octet-stream',
+              sizeText,
+              textExcerpt: '',
+            });
+          };
+          reader.readAsDataURL(file);
+        }
+      };
+      fileInput.click();
+      return;
+    }
+
+    Alert.alert(
+      'Upload Image or File',
+      'File & image uploads from mobile browser/web work directly via the paperclip button.'
+    );
+  };
+
   const handleSend = async (textOverride) => {
-    const textToSend = textOverride || inputText;
-    if (!textToSend.trim()) return;
+    const rawText = typeof textOverride === 'string' ? textOverride : inputText;
+    const attachmentToSend = typeof textOverride === 'string' ? null : pendingAttachment;
+    if (!rawText.trim() && !attachmentToSend) return;
+
+    const textToSend = rawText.trim() || (
+      attachmentToSend?.type === 'image'
+        ? `Shared an image: ${attachmentToSend.fileName}`
+        : `Shared a file: ${attachmentToSend?.fileName || 'Document'}`
+    );
 
     // Append child's message
     const userMsg = {
       id: Date.now().toString(),
       sender: 'user',
       text: textToSend,
+      attachment: attachmentToSend,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
     const newMessages = [...messages, userMsg];
     setMessages(newMessages);
-    if (!textOverride) setInputText('');
-
+    if (typeof textOverride !== 'string') {
+      setInputText('');
+      setPendingAttachment(null);
+    }
 
     // High-risk safety keyword detection (India Mental Health Helplines)
     const riskKeywords = ['suicide', 'kill myself', 'hurt myself', 'end my life', 'want to die', 'harm myself'];
@@ -623,13 +738,25 @@ export const ChatbotScreen = ({ navigation, route }) => {
 
     setIsTyping(true);
 
+    const messageForApi = attachmentToSend
+      ? `${textToSend}${attachmentToSend.textExcerpt ? `\n\n[Attached file "${attachmentToSend.fileName}" excerpt]: ${attachmentToSend.textExcerpt.slice(0, 600)}` : ` [Attached ${attachmentToSend.type}: ${attachmentToSend.fileName}]`}`
+      : textToSend;
+
     try {
-      let aiReplyText = generateAIResponse(textToSend);
+      let aiReplyText = attachmentToSend
+        ? `Thank you for sharing ${attachmentToSend.type === 'image' ? 'this picture' : `"${attachmentToSend.fileName}"`} with me, ${childName || 'Friend'} 💜 Tell me a little bit about what's on your mind around it — I'm right here listening.`
+        : generateAIResponse(textToSend);
 
       try {
-        let token = await AsyncStorage.getItem('@alphacare_auth_token');
+        let token = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
         if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          token = window.localStorage.getItem('@alphacare_auth_token');
+          token = window.localStorage.getItem('@alphacare_auth_token_child');
+        }
+        if (!token) {
+          token = await AsyncStorage.getItem('@alphacare_auth_token').catch(() => null);
+          if (!token && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            token = window.localStorage.getItem('@alphacare_auth_token');
+          }
         }
         if (!token) {
           const { data: { session } } = await supabase.auth.getSession();
@@ -642,7 +769,17 @@ export const ChatbotScreen = ({ navigation, route }) => {
             'Authorization': `Bearer ${token || ''}`
           },
           body: JSON.stringify({
-            message: textToSend,
+            message: messageForApi,
+            attachment: attachmentToSend
+              ? {
+                  type: attachmentToSend.type,
+                  fileName: attachmentToSend.fileName,
+                  mimeType: attachmentToSend.mimeType,
+                  sizeText: attachmentToSend.sizeText,
+                  dataUrl: attachmentToSend.type === 'image' ? attachmentToSend.uri : undefined,
+                  textExcerpt: attachmentToSend.textExcerpt || undefined,
+                }
+              : null,
             childName: childName || 'Friend',
             language: currentLangCode,
             history: newMessages.slice(0, -1).map(m => ({ role: m.sender, text: m.text }))
@@ -801,6 +938,30 @@ export const ChatbotScreen = ({ navigation, route }) => {
                           isUser ? styles.userBubble : styles.aiBubble,
                         ]}
                       >
+                        {m.attachment && m.attachment.type === 'image' && m.attachment.uri ? (
+                          <View style={styles.msgImageWrap}>
+                            <Image
+                              source={{ uri: m.attachment.uri }}
+                              style={styles.msgAttachmentImage}
+                              resizeMode="cover"
+                            />
+                          </View>
+                        ) : null}
+                        {m.attachment && m.attachment.type === 'file' ? (
+                          <View style={[styles.msgFileChip, isUser ? styles.msgFileChipUser : styles.msgFileChipAi]}>
+                            <Text style={{ fontSize: 14 }}>📄</Text>
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.msgFileName, isUser && { color: '#FFFFFF' }]} numberOfLines={1}>
+                                {m.attachment.fileName}
+                              </Text>
+                              {m.attachment.sizeText ? (
+                                <Text style={[styles.msgFileSize, isUser && { color: '#EDE9FE' }]}>
+                                  {m.attachment.sizeText}
+                                </Text>
+                              ) : null}
+                            </View>
+                          </View>
+                        ) : null}
                         <Text
                           style={[
                             styles.msgText,
@@ -864,15 +1025,46 @@ export const ChatbotScreen = ({ navigation, route }) => {
               </View>
             ) : null}
 
+            {/* Pending Image / File Attachment Preview */}
+            {pendingAttachment ? (
+              <View style={styles.pendingAttachmentBanner}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  {pendingAttachment.type === 'image' && pendingAttachment.uri ? (
+                    <Image source={{ uri: pendingAttachment.uri }} style={styles.pendingThumbImg} />
+                  ) : (
+                    <View style={styles.pendingFileIconBox}>
+                      <Text style={{ fontSize: 16 }}>📄</Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pendingAttachmentText} numberOfLines={1}>
+                      {pendingAttachment.fileName}
+                    </Text>
+                    <Text style={styles.pendingAttachmentSub}>
+                      {pendingAttachment.type === 'image' ? 'Image ready to send' : 'File ready to send'}
+                      {pendingAttachment.sizeText ? ` • ${pendingAttachment.sizeText}` : ''}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setPendingAttachment(null)}
+                  style={styles.removeAttachmentBtn}
+                  accessibilityLabel="Remove attachment"
+                >
+                  <Text style={styles.removeAttachmentText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
             {/* Floating Capsule Input Bar with Reusable VoiceInput */}
             <View style={styles.inputContainer}>
               <TouchableOpacity
                 style={styles.attachmentBtn}
-                onPress={() => handleSend("I want to share how I feel")}
+                onPress={handlePickAttachment}
                 activeOpacity={0.7}
-                accessibilityLabel="Share thoughts"
+                accessibilityLabel="Upload image or file"
               >
-                <AppIcon name="flower" size={18} color="#7C3AED" strokeWidth={2} />
+                <AppIcon name="paperclip" size={18} color="#7C3AED" strokeWidth={2.2} />
               </TouchableOpacity>
 
               <TextInput
@@ -893,12 +1085,12 @@ export const ChatbotScreen = ({ navigation, route }) => {
               />
 
               <TouchableOpacity
-                style={[styles.sendCircleBtn, !inputText.trim() && styles.sendCircleBtnDisabled]}
+                style={[styles.sendCircleBtn, (!inputText.trim() && !pendingAttachment) && styles.sendCircleBtnDisabled]}
                 onPress={() => {
                   if (isListening) stopListening();
                   handleSend();
                 }}
-                disabled={!inputText.trim() && !isTyping}
+                disabled={!inputText.trim() && !pendingAttachment && !isTyping}
                 activeOpacity={0.85}
               >
                 <AppIcon name="send" size={15} color="#FFFFFF" strokeWidth={2.2} />
@@ -1327,5 +1519,90 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  pendingAttachmentBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#F5F3FF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    gap: 10,
+  },
+  pendingThumbImg: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#EDE9FE',
+  },
+  pendingFileIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#EDE9FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingAttachmentText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#5B21B6',
+  },
+  pendingAttachmentSub: {
+    fontSize: 11,
+    color: '#6D28D9',
+    marginTop: 1,
+  },
+  removeAttachmentBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#DDD6FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeAttachmentText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#4C1D95',
+  },
+  msgImageWrap: {
+    marginBottom: 8,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  msgAttachmentImage: {
+    width: 220,
+    height: 140,
+    borderRadius: 10,
+  },
+  msgFileChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    marginBottom: 8,
+  },
+  msgFileChipUser: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  msgFileChipAi: {
+    backgroundColor: '#F1F5F9',
+  },
+  msgFileName: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1E293B',
+  },
+  msgFileSize: {
+    fontSize: 10,
+    color: '#64748B',
   },
 });

@@ -253,7 +253,11 @@ export const clearAllStaleSessionData = async () => {
       }
       if (window.sessionStorage) {
         window.sessionStorage.removeItem('@alphacare_nav_state_v1');
+        window.sessionStorage.removeItem('@alphacare_tab_auth_token_child');
+        window.sessionStorage.removeItem('@alphacare_tab_child_name');
+        window.sessionStorage.removeItem('@alphacare_tab_child_id');
       }
+      window.__ALPHACARE_ACTIVE_PORTAL_USER__ = null;
     }
 
     await purgeStoredPasswords().catch(() => { });

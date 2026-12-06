@@ -12,7 +12,8 @@ import { ChildSidebar } from '../components/ChildSidebar';
 import { getApiHost } from '../services/apiConfig';
 import { enforceScreenRole, clearUserAuthSession, getOrMigrateUserStorage, setUserStorage } from '../services/authGuard';
 import { formatWeekday, formatDate, formatNumber } from '../services/i18n';
-import { calculateStreak } from '../services/streakService';
+import { calculateStreak, syncAndLoadChildMoods, recordChildMoodEntry, recordChildActivity } from '../services/streakService';
+import { calculateStressAssessment } from '../services/stressEngine';
 
 export const ChildDashboardScreen = ({ navigation, route }) => {
   const { t, i18n } = useTranslation();
@@ -294,7 +295,11 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
 
   const getLocalAuthToken = async () => {
     try {
-      let localToken = await AsyncStorage.getItem('@alphacare_auth_token_child');
+      let localToken = null;
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+        localToken = window.sessionStorage.getItem('@alphacare_tab_auth_token_child');
+      }
+      if (!localToken) localToken = await AsyncStorage.getItem('@alphacare_auth_token_child');
       if (!localToken && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         localToken = window.localStorage.getItem('@alphacare_auth_token_child');
       }
@@ -384,11 +389,8 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
         resolvedDisplayName = initialProvidedName.trim();
         setUserName(resolvedDisplayName);
       } else {
-        let activeName = await AsyncStorage.getItem('@alphacare_child_name');
-        if (isGenericName(activeName) && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          activeName = window.localStorage.getItem('@alphacare_child_name');
-        }
-        if (isGenericName(activeName) && localToken) {
+        let activeName = null;
+        if (localToken) {
           try {
             const parts = localToken.split('.');
             if (parts.length >= 2 && typeof atob === 'function') {
@@ -399,6 +401,12 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
               }
             }
           } catch (e) { }
+        }
+        if (isGenericName(activeName)) {
+          activeName = await AsyncStorage.getItem('@alphacare_child_name');
+          if (isGenericName(activeName) && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+            activeName = window.localStorage.getItem('@alphacare_child_name');
+          }
         }
         if (isGenericName(activeName)) {
           activeName = await AsyncStorage.getItem('@alphacare_active_user_name');
@@ -419,12 +427,15 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
         }
       }
 
-      // Check cached profile - verify it belongs to this child!
+      // Check cached profile - verify it belongs to this tab's child (never overwrite a different child's tab!)
+      const routeUserId = route?.params?.userId || route?.params?.childId || '';
       const cached = await AsyncStorage.getItem('@alphacare_child_profile_settings');
       if (cached) {
         const parsed = JSON.parse(cached);
         const isStaleCounselorCache = (parsed.name && (parsed.name.toLowerCase().includes('veda') || parsed.name.toLowerCase().includes('siddi')));
         const isWrongEmail = parsed.email && activeEmail && parsed.email.toLowerCase() !== activeEmail.toLowerCase();
+        const isWrongUserId = routeUserId && parsed.userId && String(parsed.userId) !== String(routeUserId);
+        const isWrongRouteName = !isGenericName(initialProvidedName) && parsed.name && parsed.name.trim().toLowerCase() !== initialProvidedName.trim().toLowerCase();
 
         if (isStaleCounselorCache || isWrongEmail) {
           await AsyncStorage.removeItem('@alphacare_child_profile_settings');
@@ -432,10 +443,10 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
             window.localStorage.removeItem('@alphacare_child_profile_settings');
           }
           setUserPhotoUrl(null);
-        } else {
+        } else if (!isWrongUserId && !isWrongRouteName) {
           if (parsed.customPhotoUrl) setUserPhotoUrl(parsed.customPhotoUrl);
           if (parsed.avatar) setSelectedAvatar(parsed.avatar);
-          if (!isGenericName(parsed.name) && !isCounselorOrParent) {
+          if (!isGenericName(parsed.name) && !isCounselorOrParent && isGenericName(resolvedDisplayName)) {
             resolvedDisplayName = parsed.name.trim();
             setUserName(resolvedDisplayName);
           }
@@ -444,8 +455,15 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
 
       if (!isGenericName(resolvedDisplayName)) {
         await AsyncStorage.setItem('@alphacare_active_user_name', resolvedDisplayName);
-        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('@alphacare_active_user_name', resolvedDisplayName);
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+          if (window.localStorage) {
+            window.localStorage.setItem('@alphacare_active_user_name', resolvedDisplayName);
+          }
+          if (window.sessionStorage) {
+            window.sessionStorage.setItem('@alphacare_tab_child_name', resolvedDisplayName);
+          }
+          window.__ALPHACARE_ACTIVE_PORTAL_USER__ = { role: 'child', name: resolvedDisplayName };
+          window.dispatchEvent(new CustomEvent('alphacare_active_user_changed', { detail: { role: 'child', name: resolvedDisplayName } }));
         }
       }
     } catch (e) {
@@ -559,6 +577,7 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
           feedback: 'helpful'
         })
       });
+      fetchRecoveryProgress();
     } catch (err) {
       console.log('Complete recommendation notice:', err.message);
     }
@@ -588,11 +607,7 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
 
         let localMoods = [];
         try {
-          let str = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-          if (!str && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-            str = window.localStorage.getItem('@alphacare_child_mood_entries');
-          }
-          if (str) localMoods = JSON.parse(str);
+          localMoods = await syncAndLoadChildMoods();
         } catch (e) { }
 
         const moods = (Array.isArray(localMoods) ? localMoods : []).filter(
@@ -766,17 +781,10 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
         }
       }
 
-      // 1. Load mood and history from reliable local storage
+      // 1. Load user-scoped and backend-synced mood history
       let localMoodList = [];
       try {
-        let localMoodsStr = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-        if (!localMoodsStr && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          localMoodsStr = window.localStorage.getItem('@alphacare_child_mood_entries');
-        }
-        if (localMoodsStr) {
-          const parsed = JSON.parse(localMoodsStr);
-          if (Array.isArray(parsed)) localMoodList = parsed;
-        }
+        localMoodList = await syncAndLoadChildMoods();
       } catch (lErr) { }
 
       if (localMoodList.length > 0 && localMoodList[localMoodList.length - 1].mood) {
@@ -858,26 +866,36 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
     try {
       const moodScore = getMoodScore(moodLabel);
 
-      // Insert into local storage cache
+      // Record into user-scoped cache + backend /api/moods + activity log
       let list = [];
       try {
-        let storedStr = await AsyncStorage.getItem('@alphacare_child_mood_entries');
-        if (!storedStr && Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          storedStr = window.localStorage.getItem('@alphacare_child_mood_entries');
-        }
-        list = storedStr ? JSON.parse(storedStr) : [];
-        if (!Array.isArray(list)) list = [];
-        list.push({
+        list = await recordChildMoodEntry({
           mood: moodLabel,
           mood_score: moodScore,
-          created_at: new Date().toISOString()
+          source: 'dashboard_mood',
         });
-        await AsyncStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(list));
-        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem('@alphacare_child_mood_entries', JSON.stringify(list));
-        }
         setMoodHistory(computeWeekStrip(list));
+        await recordChildActivity({
+          activity_id: `daily_mood_${moodLabel.toLowerCase()}`,
+          activity_title: `Daily Mood Check-In (${moodLabel})`,
+          category: 'Mood Pulse',
+          duration_seconds: 30,
+        });
       } catch (locErr) { }
+
+      // Update live composite stress assessment in backend (/api/stress-assessments)
+      try {
+        const latestTok = await AsyncStorage.getItem('@alphacare_auth_token_child').catch(() => null);
+        let childIdForStress = 'child_user';
+        if (latestTok) {
+          const p = String(latestTok).split('.')[1];
+          if (p && typeof atob === 'function') {
+            const dec = JSON.parse(decodeURIComponent(escape(atob(p.replace(/-/g, '+').replace(/_/g, '/')))));
+            if (dec?.sub) childIdForStress = dec.sub;
+          }
+        }
+        await calculateStressAssessment(childIdForStress, null, { dominant_mood: { title: moodLabel } });
+      } catch (stressErr) { }
 
       // Update unified streak and session count
       setUserStreak(calculateStreak(list));
@@ -1831,6 +1849,32 @@ export const ChildDashboardScreen = ({ navigation, route }) => {
                       barColor="#FCA5A5"
                       height={120}
                     />
+                  </View>
+                )}
+
+                {/* RECENT COMPLETED ACTIVITIES */}
+                {Array.isArray(recoveryProgress?.recentActivities) && recoveryProgress.recentActivities.length > 0 && (
+                  <View style={{ backgroundColor: '#F0FDF4', borderColor: '#BBF7D0', borderWidth: 1, borderRadius: 12, padding: 14, marginBottom: 14 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#166534', marginBottom: 8 }}>
+                      ✅ Recent Completed Activities ({recoveryProgress.recentActivities.length})
+                    </Text>
+                    {recoveryProgress.recentActivities.slice(0, 5).map((act, idx) => (
+                      <View key={act.id || idx} style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingVertical: 6,
+                        borderBottomWidth: idx !== Math.min(4, recoveryProgress.recentActivities.length - 1) ? 1 : 0,
+                        borderBottomColor: '#DCFCE7'
+                      }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#14532D', flex: 1, paddingRight: 8 }}>
+                          {act.activity_title || 'Wellness Activity'}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#15803D' }}>
+                          {act.category || 'Wellbeing'} • {act.completed_at ? new Date(act.completed_at).toLocaleDateString() : 'Today'}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
                 )}
 

@@ -418,6 +418,420 @@ const saveLocalParentSharedReports = (reports) => {
   }
 };
 
+const JOURNAL_NOTES_FILE = path.join(DATA_DIR, 'journal_notes.json');
+
+const getLocalJournalNotes = () => {
+  try {
+    if (fs.existsSync(JOURNAL_NOTES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(JOURNAL_NOTES_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error('Error reading journal notes file:', e);
+  }
+  return [];
+};
+
+const saveLocalJournalNotes = (notes) => {
+  try {
+    const dir = path.dirname(JOURNAL_NOTES_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(JOURNAL_NOTES_FILE, JSON.stringify((notes || []).slice(0, 2000), null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving journal notes file:', e);
+  }
+};
+
+const MOOD_ENTRIES_FILE = path.join(DATA_DIR, 'mood_entries.json');
+
+const getLocalMoodEntries = () => {
+  try {
+    if (fs.existsSync(MOOD_ENTRIES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(MOOD_ENTRIES_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error('Error reading mood entries file:', e);
+  }
+  return [];
+};
+
+const saveLocalMoodEntries = (moods) => {
+  try {
+    const dir = path.dirname(MOOD_ENTRIES_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(MOOD_ENTRIES_FILE, JSON.stringify((moods || []).slice(-3000), null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving mood entries file:', e);
+  }
+};
+
+const APPOINTMENTS_FILE = path.join(DATA_DIR, 'appointments.json');
+
+const getLocalAppointments = () => {
+  try {
+    if (fs.existsSync(APPOINTMENTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(APPOINTMENTS_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error('Error reading appointments file:', e);
+  }
+  return [];
+};
+
+const saveLocalAppointments = (apts) => {
+  try {
+    const dir = path.dirname(APPOINTMENTS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(APPOINTMENTS_FILE, JSON.stringify((apts || []).slice(0, 1000), null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving appointments file:', e);
+  }
+};
+
+const COUNSELOR_AVAILABILITY_FILE = path.join(DATA_DIR, 'counselor_availability.json');
+const DEFAULT_COUNSELOR_SLOTS = ['09:00 AM', '10:00 AM', '11:00 AM', '12:00 PM', '02:00 PM', '03:00 PM', '04:00 PM', '05:00 PM'];
+const SESSION_DURATION_MINUTES = 60;
+
+const getLocalCounselorAvailabilityStore = () => {
+  try {
+    if (fs.existsSync(COUNSELOR_AVAILABILITY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(COUNSELOR_AVAILABILITY_FILE, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    }
+  } catch (e) {
+    console.error('Error reading counselor availability file:', e);
+  }
+  return {};
+};
+
+const saveLocalCounselorAvailabilityStore = (store) => {
+  try {
+    const dir = path.dirname(COUNSELOR_AVAILABILITY_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(COUNSELOR_AVAILABILITY_FILE, JSON.stringify(store || {}, null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving counselor availability file:', e);
+  }
+};
+
+const parseTimeToMinutes = (timeStr) => {
+  if (!timeStr) return null;
+  const clean = String(timeStr).trim();
+  const m = clean.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!m) return null;
+  let hours = parseInt(m[1], 10);
+  const mins = parseInt(m[2], 10);
+  const mer = (m[3] || '').toUpperCase();
+  if (Number.isNaN(hours) || Number.isNaN(mins) || mins < 0 || mins > 59) return null;
+  if (mer === 'PM' && hours < 12) hours += 12;
+  if (mer === 'AM' && hours === 12) hours = 0;
+  if (hours < 0 || hours > 23) return null;
+  return hours * 60 + mins;
+};
+
+const normalizeTimeSlot = (timeStr) => {
+  const totalMins = parseTimeToMinutes(timeStr);
+  if (totalMins === null) return '';
+  const h24 = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const mer = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${String(mins).padStart(2, '0')} ${mer}`;
+};
+
+const extractLocalDateKey = (rawDate, scheduledAt) => {
+  const dStr = String(rawDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return dStr;
+  if (scheduledAt) {
+    const dt = new Date(scheduledAt);
+    if (!Number.isNaN(dt.getTime())) {
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, '0');
+      const d = String(dt.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+  }
+  return '';
+};
+
+const buildScheduledIsoFromDateAndTime = (dateKey, timeStr) => {
+  const mins = parseTimeToMinutes(timeStr);
+  const safeHours = mins !== null ? Math.floor(mins / 60) : 10;
+  const safeMins = mins !== null ? mins % 60 : 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || '').trim())) {
+    const [y, m, d] = String(dateKey).trim().split('-').map(Number);
+    const dt = new Date(y, m - 1, d, safeHours, safeMins, 0, 0);
+    if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+  }
+  return new Date().toISOString();
+};
+
+const collectScheduledEntriesForDate = (counselorId, dateKey) => {
+  const cleanCid = String(counselorId || '').trim();
+  const booked = [];
+
+  for (const apt of getLocalAppointments()) {
+    if (String(apt.status || '') !== 'Confirmed') continue;
+    const aptDate = extractLocalDateKey(apt.preferred_date, apt.scheduled_at);
+    if (aptDate !== dateKey) continue;
+    if (cleanCid && apt.counselor_id && String(apt.counselor_id) !== cleanCid) continue;
+    const timeLabel = normalizeTimeSlot(apt.preferred_time) || normalizeTimeSlot(
+      apt.scheduled_at ? new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '10:00 AM'
+    );
+    const startMin = parseTimeToMinutes(timeLabel);
+    if (startMin === null) continue;
+    booked.push({
+      id: String(apt.id),
+      source: 'appointment',
+      time: timeLabel,
+      startMin,
+      childId: String(apt.child_id || ''),
+      childName: apt.childName || 'Student',
+      counselorId: String(apt.counselor_id || ''),
+      status: apt.status,
+    });
+  }
+
+  for (const msg of getLocalCounselorMessages()) {
+    if (String(msg.message_type || '') !== 'meeting_invite') continue;
+    const meta = msg.metadata || {};
+    const mDate = extractLocalDateKey(meta.date, msg.created_at);
+    if (mDate !== dateKey) continue;
+    if (cleanCid && msg.counselor_id && String(msg.counselor_id) !== cleanCid) continue;
+    const linkedAptId = String(msg.id || '').startsWith('apt_meet_') ? String(msg.id).replace(/^apt_meet_/, '') : '';
+    if (linkedAptId && booked.some((b) => b.id === linkedAptId)) continue;
+    const timeLabel = normalizeTimeSlot(meta.time);
+    const startMin = parseTimeToMinutes(timeLabel);
+    if (startMin === null) continue;
+    booked.push({
+      id: String(msg.id),
+      linkedAppointmentId: linkedAptId,
+      source: 'meeting_invite',
+      time: timeLabel,
+      startMin,
+      childId: String(msg.child_id || ''),
+      childName: meta.topic || 'Video Session',
+      counselorId: String(msg.counselor_id || ''),
+      status: 'Confirmed',
+    });
+  }
+
+  return booked.sort((a, b) => a.startMin - b.startMin);
+};
+
+const findScheduleConflict = ({ counselorId, childId, dateKey, timeStr, excludeAppointmentId = '', excludeMessageId = '' }) => {
+  const targetMin = parseTimeToMinutes(timeStr);
+  if (!dateKey || targetMin === null) return null;
+  const cleanCid = String(counselorId || '').trim();
+  const cleanChildId = String(childId || '').trim();
+  const cleanExApt = String(excludeAppointmentId || '').trim();
+  const cleanExMsg = String(excludeMessageId || '').trim();
+
+  for (const apt of getLocalAppointments()) {
+    if (cleanExApt && String(apt.id) === cleanExApt) continue;
+    if (String(apt.status || '') !== 'Confirmed') continue;
+    const aptDate = extractLocalDateKey(apt.preferred_date, apt.scheduled_at);
+    if (aptDate !== dateKey) continue;
+    const sameCounselor = cleanCid && apt.counselor_id && String(apt.counselor_id) === cleanCid;
+    const sameChild = cleanChildId && apt.child_id && String(apt.child_id) === cleanChildId;
+    if (!sameCounselor && !sameChild && (cleanCid || cleanChildId)) continue;
+    const existingTime = normalizeTimeSlot(apt.preferred_time) || normalizeTimeSlot(
+      apt.scheduled_at ? new Date(apt.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+    );
+    const existingMin = parseTimeToMinutes(existingTime);
+    if (existingMin !== null && Math.abs(targetMin - existingMin) < SESSION_DURATION_MINUTES) {
+      return {
+        source: 'appointment',
+        id: apt.id,
+        date: aptDate,
+        time: existingTime,
+        withChild: apt.childName || 'Student',
+      };
+    }
+  }
+
+  for (const msg of getLocalCounselorMessages()) {
+    if (cleanExMsg && String(msg.id) === cleanExMsg) continue;
+    if (cleanExApt && String(msg.id) === `apt_meet_${cleanExApt}`) continue;
+    if (String(msg.message_type || '') !== 'meeting_invite') continue;
+    const meta = msg.metadata || {};
+    const mDate = extractLocalDateKey(meta.date, msg.created_at);
+    if (mDate !== dateKey) continue;
+    const sameCounselor = cleanCid && msg.counselor_id && String(msg.counselor_id) === cleanCid;
+    const sameChild = cleanChildId && msg.child_id && String(msg.child_id) === cleanChildId;
+    if (!sameCounselor && !sameChild && (cleanCid || cleanChildId)) continue;
+    const existingTime = normalizeTimeSlot(meta.time);
+    const existingMin = parseTimeToMinutes(existingTime);
+    if (existingMin !== null && Math.abs(targetMin - existingMin) < SESSION_DURATION_MINUTES) {
+      return {
+        source: 'meeting_invite',
+        id: msg.id,
+        date: mDate,
+        time: existingTime,
+        withChild: meta.topic || 'Scheduled Video Call',
+      };
+    }
+  }
+
+  return null;
+};
+
+const getCounselorAvailabilityForDate = (counselorId, dateKey) => {
+  const cleanCid = String(counselorId || '').trim();
+  const store = getLocalCounselorAvailabilityStore();
+  const record = store[cleanCid] || null;
+  const override = record?.date_overrides?.[dateKey] || null;
+  const dailyDefaults = Array.isArray(record?.daily_default_slots) && record.daily_default_slots.length > 0
+    ? record.daily_default_slots
+    : DEFAULT_COUNSELOR_SLOTS;
+
+  const isOff = Boolean(override?.is_off);
+  const rawFreeSlots = isOff
+    ? []
+    : (override && Array.isArray(override.slots) ? override.slots : dailyDefaults);
+
+  const uniqueNormalized = Array.from(
+    new Set(rawFreeSlots.map(normalizeTimeSlot).filter(Boolean))
+  ).sort((a, b) => (parseTimeToMinutes(a) || 0) - (parseTimeToMinutes(b) || 0));
+
+  const bookedSlots = collectScheduledEntriesForDate(cleanCid, dateKey);
+  const openSlots = isOff
+    ? []
+    : uniqueNormalized.filter((slot) => {
+        const sMin = parseTimeToMinutes(slot);
+        if (sMin === null) return false;
+        return !bookedSlots.some((b) => Math.abs(sMin - b.startMin) < SESSION_DURATION_MINUTES);
+      });
+
+  const todayKey = extractLocalDateKey('', new Date().toISOString());
+  const todayConfirmed = Boolean(record?.date_overrides?.[todayKey]);
+
+  return {
+    counselor_id: cleanCid,
+    counselorName: record?.counselorName || '',
+    date: dateKey,
+    has_custom_override: Boolean(override),
+    today_confirmed: todayConfirmed,
+    is_off: isOff,
+    daily_default_slots: dailyDefaults,
+    free_slots: uniqueNormalized,
+    booked_slots: bookedSlots,
+    open_slots: openSlots,
+    date_overrides: record?.date_overrides || {},
+    updated_at: record?.updated_at || null,
+  };
+};
+
+const STRESS_ASSESSMENTS_FILE = path.join(DATA_DIR, 'stress_assessments.json');
+
+const getLocalStressAssessments = () => {
+  try {
+    if (fs.existsSync(STRESS_ASSESSMENTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STRESS_ASSESSMENTS_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error('Error reading stress assessments file:', e);
+  }
+  return [];
+};
+
+const saveLocalStressAssessments = (items) => {
+  try {
+    const dir = path.dirname(STRESS_ASSESSMENTS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(STRESS_ASSESSMENTS_FILE, JSON.stringify((items || []).slice(0, 2000), null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving stress assessments file:', e);
+  }
+};
+
+const deriveStressLevelFromScore = (score) => {
+  const num = Number(score);
+  if (Number.isNaN(num)) return 'Moderate';
+  if (num >= 76) return 'Critical';
+  if (num >= 51) return 'High';
+  if (num >= 26) return 'Moderate';
+  return 'Low';
+};
+
+const deriveMoodValueFromAssessment = (a) => {
+  const mText = String(a?.dominant_mood || '').toLowerCase();
+  const scoreNum = a?.final_stress_score != null && !Number.isNaN(Number(a.final_stress_score))
+    ? Number(a.final_stress_score)
+    : null;
+  let val = scoreNum !== null
+    ? Math.max(1, Math.min(5, Math.round((100 - scoreNum) / 20)))
+    : (String(a?.stress_level || '').toLowerCase() === 'low' ? 5 : String(a?.stress_level || '').toLowerCase() === 'moderate' ? 3 : 1);
+  if (mText.includes('thriving') || mText.includes('happy') || mText.includes('joy')) {
+    val = Math.max(val, 4);
+  } else if (mText.includes('anxious') || mText.includes('overwhelm')) {
+    val = scoreNum !== null && scoreNum >= 60 ? 1 : Math.min(val, 2);
+  } else if (mText.includes('frustrat') || mText.includes('angry') || mText.includes('sad')) {
+    val = Math.min(val, 2);
+  }
+  return val;
+};
+
+const ACTIVITY_LOGS_FILE = path.join(DATA_DIR, 'activity_logs.json');
+
+const getLocalActivityLogs = () => {
+  try {
+    if (fs.existsSync(ACTIVITY_LOGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ACTIVITY_LOGS_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (e) {
+    console.error('Error reading activity logs file:', e);
+  }
+  return [];
+};
+
+const saveLocalActivityLogs = (items) => {
+  try {
+    const dir = path.dirname(ACTIVITY_LOGS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(ACTIVITY_LOGS_FILE, JSON.stringify((items || []).slice(0, 3000), null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving activity logs file:', e);
+  }
+};
+
+const PAYMENTS_STORE_FILE = path.join(DATA_DIR, 'payments.json');
+
+const getLocalPaymentsStore = () => {
+  try {
+    if (fs.existsSync(PAYMENTS_STORE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PAYMENTS_STORE_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          subscriptions: parsed.subscriptions && typeof parsed.subscriptions === 'object' ? parsed.subscriptions : {},
+          history: Array.isArray(parsed.history) ? parsed.history : [],
+        };
+      }
+    }
+  } catch (e) {
+    console.error('Error reading payments store:', e);
+  }
+  return { subscriptions: {}, history: [] };
+};
+
+const saveLocalPaymentsStore = (store) => {
+  try {
+    const dir = path.dirname(PAYMENTS_STORE_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const safeStore = {
+      subscriptions: store?.subscriptions || {},
+      history: Array.isArray(store?.history) ? store.history.slice(0, 500) : [],
+    };
+    fs.writeFileSync(PAYMENTS_STORE_FILE, JSON.stringify(safeStore, null, 2), 'utf8');
+  } catch (e) {
+    console.error('Error saving payments store:', e);
+  }
+};
+
 const getRecipientAliases = (user) => {
   const aliases = new Set();
   if (!user) return [];
@@ -784,7 +1198,7 @@ async function finalizeUserRegistration(validated) {
           message: 'Account registered successfully',
           token,
           token_type: 'Bearer',
-          expires_in: process.env.JWT_EXPIRES_IN || '1h',
+          expires_in: process.env.JWT_EXPIRES_IN || '7d',
           user: {
             id: localId,
             email: cleanEmail,
@@ -875,7 +1289,7 @@ async function finalizeUserRegistration(validated) {
       message: 'Account registered successfully with Supabase',
       token,
       token_type: 'Bearer',
-      expires_in: process.env.JWT_EXPIRES_IN || '1h',
+      expires_in: process.env.JWT_EXPIRES_IN || '7d',
       user: {
         id: userId,
         email: cleanEmail,
@@ -1288,6 +1702,26 @@ app.post('/api/counselor-chat/messages', authenticateUser, async (req, res) => {
     const existing = getLocalCounselorMessages();
     const idx = existing.findIndex((m) => String(m.id) === String(record.id));
     if (idx === -1) {
+      if (record.message_type === 'meeting_invite' && record.metadata?.date && record.metadata?.time) {
+        const dateKey = extractLocalDateKey(record.metadata.date, record.created_at);
+        const normTime = normalizeTimeSlot(record.metadata.time) || record.metadata.time;
+        record.metadata.date = dateKey || record.metadata.date;
+        record.metadata.time = normTime;
+        const conflict = findScheduleConflict({
+          counselorId: cleanCounselorId,
+          childId: cleanChildId,
+          dateKey,
+          timeStr: normTime,
+          excludeMessageId: record.id,
+        });
+        if (conflict) {
+          return res.status(409).json({
+            success: false,
+            error: `Time overlap! You already have a ${conflict.source === 'appointment' ? 'confirmed appointment' : 'scheduled meeting'} on ${conflict.date} at ${conflict.time} (${conflict.withChild}). Please pick another free time.`,
+            conflict,
+          });
+        }
+      }
       existing.push(record);
       saveLocalCounselorMessages(existing);
     }
@@ -1594,7 +2028,7 @@ app.post('/api/auth/login', async (req, res) => {
         message: 'Authentication successful',
         token,
         token_type: 'Bearer',
-        expires_in: process.env.JWT_EXPIRES_IN || '1h',
+        expires_in: process.env.JWT_EXPIRES_IN || '7d',
         user: {
           id: localUser.id,
           email: localUser.email,
@@ -1660,7 +2094,7 @@ app.post('/api/auth/login', async (req, res) => {
       message: 'Authentication successful via Supabase',
       token,
       token_type: 'Bearer',
-      expires_in: process.env.JWT_EXPIRES_IN || '1h',
+      expires_in: process.env.JWT_EXPIRES_IN || '7d',
       user: {
         id: authUser.id,
         email: authUser.email,
@@ -1684,6 +2118,29 @@ app.get('/api/auth/me', authenticateUser, (req, res) => {
     user: req.user,
     role: req.userRole,
     token_details: req.tokenPayload || null
+  });
+});
+
+// POST /api/auth/refresh - Exchange a valid Supabase or AlphaCare token for a fresh backend JWT
+app.post('/api/auth/refresh', authenticateUser, (req, res) => {
+  const userRole = String(req.userRole || req.user?.user_metadata?.role || 'child').toLowerCase();
+  const displayName =
+    req.user?.user_metadata?.name ||
+    req.user?.user_metadata?.username ||
+    req.user?.email?.split('@')[0] ||
+    'User';
+  const token = generateToken({
+    sub: req.user.id,
+    email: req.user.email || '',
+    role: userRole,
+    name: displayName
+  });
+  return res.json({
+    success: true,
+    token,
+    token_type: 'Bearer',
+    expires_in: process.env.JWT_EXPIRES_IN || '7d',
+    role: userRole
   });
 });
 
@@ -2207,7 +2664,7 @@ app.post('/api/auth/child-login', authLimiter, async (req, res) => {
         source: 'local_backend',
         token,
         token_type: 'Bearer',
-        expires_in: process.env.JWT_EXPIRES_IN || '1h',
+        expires_in: process.env.JWT_EXPIRES_IN || '7d',
         user: {
           id: localMatch.id,
           role: 'child',
@@ -3091,16 +3548,74 @@ async function generateMultilingualChatReply({ trimmedMsg, history = [], effecti
 
 app.post('/api/chat', aiLimiter, authenticateUser, async (req, res) => {
   try {
-    const { message, history, childName, language = 'en' } = req.body || {};
-    if (!message || typeof message !== 'string' || !message.trim()) {
-      return res.status(400).json({ error: 'Valid message is required' });
+    const { message, attachment, history, childName, language = 'en' } = req.body || {};
+    const effectiveName = childName || 'Friend';
+    const rawMsg = typeof message === 'string' ? message.trim() : '';
+    const hasAttachment = attachment && typeof attachment === 'object' && (attachment.fileName || attachment.type);
+
+    if (!rawMsg && !hasAttachment) {
+      return res.status(400).json({ error: 'Valid message or attachment is required' });
     }
+
+    const promptText = rawMsg || (
+      attachment.type === 'image'
+        ? `Shared an image: ${attachment.fileName || 'image'}`
+        : `Shared a file: ${attachment.fileName || 'document'}`
+    );
+
+    // If image uploaded and Gemini key is configured, analyze image + message with Gemini Vision
+    const geminiKey = process.env.GEMINI_API_KEY;
+    if (
+      hasAttachment &&
+      attachment.type === 'image' &&
+      typeof attachment.dataUrl === 'string' &&
+      geminiKey &&
+      geminiKey !== 'your_gemini_api_key_here' &&
+      geminiKey !== 'placeholder'
+    ) {
+      const m = attachment.dataUrl.match(/^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/);
+      if (m) {
+        try {
+          const genAIInstance = new GoogleGenerativeAI(geminiKey);
+          const model = genAIInstance.getGenerativeModel({
+            model: 'gemini-1.5-flash',
+            systemInstruction: `${CHATBOT_SYSTEM_INSTRUCTION}\n${getLanguageInstruction(language, promptText)}\nThe user you are speaking with is named ${effectiveName}.`
+          });
+          const visionRes = await model.generateContent([
+            { text: promptText },
+            { inlineData: { mimeType: m[1], data: m[2] } }
+          ]);
+          const visionText = visionRes.response?.text?.();
+          if (visionText && visionText.trim()) {
+            return res.json({ response: visionText.trim(), provider: 'gemini_vision' });
+          }
+        } catch (vErr) {
+          console.warn('Gemini Vision chat notice:', vErr.message);
+        }
+      }
+    }
+
     const result = await generateMultilingualChatReply({
-      trimmedMsg: message.trim(),
+      trimmedMsg: promptText,
       history,
-      effectiveName: childName || 'Friend',
+      effectiveName,
       language
     });
+
+    if (hasAttachment && result.provider === 'intelligent_wellness_engine') {
+      const attName = String(attachment.fileName || (attachment.type === 'image' ? 'your image' : 'your file'));
+      const lang = result.detectedLanguage || 'en';
+      let attReply;
+      if (lang === 'hi') {
+        attReply = `ध्यान से इसे साझा करने के लिए धन्यवाद, ${effectiveName}! 💜 मैंने "${attName}" प्राप्त कर लिया है। आप इसके बारे में कैसा महसूस कर रहे हैं या क्या बात करना चाहेंगे?`;
+      } else if (lang === 'mr') {
+        attReply = `हे शेअर केल्याबद्दल धन्यवाद, ${effectiveName}! 💜 मला "${attName}" मिळाले आहे. याबद्दल तुला कसे वाटते आहे किंवा काय बोलायचे आहे ते सांगशील का?`;
+      } else {
+        attReply = `Thank you for sharing "${attName}" with me, ${effectiveName}! 💜 Tell me a little about what's on your mind around ${attachment.type === 'image' ? 'this picture' : 'this file'} — I'm right here to listen and support you.`;
+      }
+      return res.json({ response: attReply, provider: 'attachment_wellness_engine', detectedLanguage: lang });
+    }
+
     return res.json(result);
   } catch (error) {
     console.error("Chat API Error:", error);
@@ -3333,6 +3848,1126 @@ app.post('/api/analyze-journal', aiLimiter, authenticateUser, async (req, res) =
     console.error("Journal Analysis Error:", error);
     const safeFallback = analyzeTextSentimentNLP(req.body?.content || '');
     return res.json(safeFallback);
+  }
+});
+
+// ============================================================
+// Private Per-Child Journal & Memory Wall Storage ("Only you can read this")
+// ============================================================
+const isOwnedJournalRecord = (item, reqUser) => {
+  if (!item || !reqUser) return false;
+  const aliases = new Set(getRecipientAliases(reqUser));
+  const userEmail = String(reqUser.email || '').trim().toLowerCase();
+  if (item.child_id && aliases.has(String(item.child_id))) return true;
+  if (userEmail && item.child_email && String(item.child_email).trim().toLowerCase() === userEmail) return true;
+  return false;
+};
+
+app.get('/api/journal', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const allNotes = getLocalJournalNotes();
+    const owned = allNotes.filter((item) => isOwnedJournalRecord(item, req.user));
+    const entries = owned
+      .filter((item) => item.itemType !== 'memory')
+      .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    const memories = owned
+      .filter((item) => item.itemType === 'memory')
+      .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+    return res.json({ success: true, entries, memories });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to load private journal notes.' });
+  }
+});
+
+app.post('/api/journal', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const ownerId = String(req.user.id);
+    const ownerEmail = String(req.user.email || '').trim().toLowerCase();
+    const incomingItems = [];
+
+    if (Array.isArray(body.entries)) {
+      body.entries.forEach((e) => incomingItems.push({ ...e, itemType: 'journal' }));
+    }
+    if (Array.isArray(body.memories)) {
+      body.memories.forEach((m) => incomingItems.push({ ...m, itemType: 'memory' }));
+    }
+    if (!Array.isArray(body.entries) && !Array.isArray(body.memories)) {
+      incomingItems.push(body);
+    }
+
+    const validIncoming = incomingItems.filter((item) => {
+      if (item.itemType === 'memory') return Boolean(String(item.text || '').trim());
+      return Boolean(String(item.content || '').trim());
+    });
+
+    if (validIncoming.length === 0) {
+      return res.json({ success: true, savedCount: 0, item: null });
+    }
+
+    const existing = getLocalJournalNotes();
+    const savedRecords = [];
+
+    for (const raw of validIncoming) {
+      const itemType = raw.itemType === 'memory' ? 'memory' : 'journal';
+      const noteId = String(raw.id || `${itemType}_${crypto.randomUUID()}`);
+      const nowIso = new Date().toISOString();
+
+      const existingIdx = existing.findIndex((n) => String(n.id) === noteId && isOwnedJournalRecord(n, req.user));
+      const baseRecord = itemType === 'memory'
+        ? {
+            id: noteId,
+            itemType: 'memory',
+            child_id: ownerId,
+            child_email: ownerEmail,
+            text: String(raw.text || '').trim(),
+            category: String(raw.category || 'gratitude'),
+            color: String(raw.color || '#FEF3C7'),
+            pinned: Boolean(raw.pinned),
+            created_at: raw.created_at || nowIso,
+            updated_at: nowIso,
+          }
+        : {
+            id: noteId,
+            itemType: 'journal',
+            child_id: ownerId,
+            child_email: ownerEmail,
+            title: String(raw.title || '').trim(),
+            content: String(raw.content || '').trim(),
+            sentiment_score: typeof raw.sentiment_score === 'number' ? raw.sentiment_score : 0.1,
+            created_at: raw.created_at || nowIso,
+            updated_at: nowIso,
+          };
+
+      if (existingIdx >= 0) {
+        existing[existingIdx] = {
+          ...existing[existingIdx],
+          ...baseRecord,
+          created_at: existing[existingIdx].created_at || baseRecord.created_at,
+        };
+        savedRecords.push(existing[existingIdx]);
+      } else {
+        existing.unshift(baseRecord);
+        savedRecords.push(baseRecord);
+      }
+
+      // Best-effort sync of daily reflections into Supabase when user exists in auth UUIDs
+      if (itemType === 'journal' && process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(ownerId)) {
+        try {
+          const contentWithTitle = baseRecord.title
+            ? `[${baseRecord.title}]\n${baseRecord.content}`
+            : baseRecord.content;
+          if (/^[0-9a-f-]{36}$/i.test(noteId)) {
+            await supabaseAdmin
+              .from('journal_entries')
+              .upsert({
+                id: noteId,
+                child_id: ownerId,
+                content: contentWithTitle,
+                sentiment_score: baseRecord.sentiment_score,
+                created_at: baseRecord.created_at,
+              });
+          }
+        } catch (sbErr) { }
+      }
+    }
+
+    saveLocalJournalNotes(existing);
+    return res.json({
+      success: true,
+      savedCount: savedRecords.length,
+      item: savedRecords[0] || null,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to save private journal note.' });
+  }
+});
+
+app.delete('/api/journal/:id', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: 'Missing entry id' });
+    }
+    const existing = getLocalJournalNotes();
+    const filtered = existing.filter(
+      (n) => !(String(n.id) === targetId && isOwnedJournalRecord(n, req.user))
+    );
+    saveLocalJournalNotes(filtered);
+
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetId) && /^[0-9a-f-]{36}$/i.test(String(req.user.id))) {
+      try {
+        await supabaseAdmin
+          .from('journal_entries')
+          .delete()
+          .eq('id', targetId)
+          .eq('child_id', req.user.id);
+      } catch (e) { }
+    }
+
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to delete journal note.' });
+  }
+});
+
+// ============================================================
+// Per-Child Mood & Check-in History Sync ("My Week" across devices/logins)
+// ============================================================
+app.get('/api/moods', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const allLocal = getLocalMoodEntries();
+    const ownedLocal = allLocal.filter((m) => isOwnedJournalRecord(m, req.user));
+
+    let supabaseMoods = [];
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(req.user.id))) {
+      try {
+        const { data, error } = await supabaseAdmin
+          .from('mood_entries')
+          .select('id, child_id, mood, mood_score, created_at')
+          .eq('child_id', req.user.id)
+          .order('created_at', { ascending: true })
+          .limit(500);
+        if (!error && Array.isArray(data)) {
+          supabaseMoods = data;
+        }
+      } catch (e) { }
+    }
+
+    const dedup = new Map();
+    [...supabaseMoods, ...ownedLocal].forEach((entry) => {
+      if (!entry || !entry.mood) return;
+      const key = entry.id ? String(entry.id) : `${entry.created_at || ''}_${entry.mood}`;
+      dedup.set(key, entry);
+    });
+
+    const moods = Array.from(dedup.values()).sort(
+      (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+
+    return res.json({ success: true, moods });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to load mood history.' });
+  }
+});
+
+app.post('/api/moods', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const ownerId = String(req.user.id);
+    const ownerEmail = String(req.user.email || '').trim().toLowerCase();
+    const incoming = Array.isArray(body.moods) ? body.moods : [body];
+
+    const validIncoming = incoming.filter((m) => m && String(m.mood || '').trim());
+    if (validIncoming.length === 0) {
+      return res.json({ success: true, savedCount: 0, item: null });
+    }
+
+    const existing = getLocalMoodEntries();
+    const saved = [];
+
+    for (const raw of validIncoming) {
+      const createdAt = raw.created_at || new Date().toISOString();
+      const moodLabel = String(raw.mood || 'Neutral').trim();
+      const moodScore = Number.isFinite(Number(raw.mood_score))
+        ? Math.max(1, Math.min(5, Number(raw.mood_score)))
+        : 3;
+      const entryId = String(raw.id || `mood_${crypto.randomUUID()}`);
+
+      const already = existing.find(
+        (m) =>
+          isOwnedJournalRecord(m, req.user) &&
+          (String(m.id) === entryId ||
+            (m.created_at && String(m.created_at) === String(createdAt) && String(m.mood) === moodLabel))
+      );
+
+      if (already) {
+        saved.push(already);
+        continue;
+      }
+
+      const record = {
+        id: entryId,
+        child_id: ownerId,
+        child_email: ownerEmail,
+        mood: moodLabel,
+        mood_score: moodScore,
+        source: String(raw.source || 'checkin'),
+        created_at: createdAt,
+      };
+      existing.push(record);
+      saved.push(record);
+
+      if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(ownerId)) {
+        try {
+          await supabaseAdmin.from('mood_entries').insert({
+            child_id: ownerId,
+            mood: moodLabel,
+            mood_score: moodScore,
+            created_at: createdAt,
+          });
+        } catch (sbErr) { }
+      }
+    }
+
+    saveLocalMoodEntries(existing);
+    return res.json({ success: true, savedCount: saved.length, item: saved[0] || null });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to save mood entry.' });
+  }
+});
+
+// ============================================================
+// End-to-End Parent <-> Counselor Appointments System (/api/appointments)
+// ============================================================
+const getParentLinkedChildIdsAndInfo = async (reqUser) => {
+  const aliases = new Set(getRecipientAliases(reqUser));
+  const parentEmail = String(reqUser?.email || '').trim().toLowerCase();
+  const childMap = new Map();
+
+  for (const u of getRegisteredUsers()) {
+    if (String(u.role || '').toLowerCase() !== 'child') continue;
+    const pId = String(u.parentId || u.parent_id || '');
+    const pEm = String(u.parentEmail || '').trim().toLowerCase();
+    if ((pId && aliases.has(pId)) || (parentEmail && pEm === parentEmail)) {
+      childMap.set(String(u.id), { id: String(u.id), name: u.name || u.username || 'Child' });
+    }
+  }
+
+  if (process.env.SUPABASE_SERVICE_ROLE_KEY && reqUser?.id && /^[0-9a-f-]{36}$/i.test(String(reqUser.id))) {
+    try {
+      const { data: sbChildren } = await supabaseAdmin
+        .from('child_profiles')
+        .select('user_id, name')
+        .eq('parent_id', reqUser.id);
+      (sbChildren || []).forEach((c) => {
+        if (c?.user_id && !childMap.has(String(c.user_id))) {
+          childMap.set(String(c.user_id), { id: String(c.user_id), name: c.name || 'Child' });
+        }
+      });
+    } catch (e) { }
+  }
+
+  return childMap;
+};
+
+const resolveCounselorInfoForAppointment = async ({ preferredCounselorId, preferredCounselorName, childId }) => {
+  const localUsers = getRegisteredUsers();
+  const approvedLocal = localUsers.filter(
+    (u) => String(u.role || '').toLowerCase() === 'counselor' && String(u.application_status || '').toLowerCase() === 'approved'
+  );
+
+  let targetId = String(preferredCounselorId || '').trim();
+  let targetName = String(preferredCounselorName || '').trim();
+
+  if (targetId) {
+    const matchLocal = localUsers.find((u) => String(u.id) === targetId && String(u.role || '').toLowerCase() === 'counselor');
+    if (matchLocal) {
+      return { id: String(matchLocal.id), name: matchLocal.name || targetName || 'Counselor' };
+    }
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetId)) {
+      try {
+        const { data: cp } = await supabaseAdmin
+          .from('counselor_profiles')
+          .select('user_id, full_name, application_status')
+          .eq('user_id', targetId)
+          .maybeSingle();
+        if (cp?.user_id) {
+          return { id: String(cp.user_id), name: cp.full_name || targetName || 'Counselor' };
+        }
+      } catch (e) { }
+    }
+  }
+
+  // Try matching existing chat / shared report / assignment involving this child
+  if (childId) {
+    const msgs = getLocalCounselorMessages();
+    const recentChat = [...msgs].reverse().find((m) => String(m.child_id || '') === String(childId) && m.counselor_id);
+    if (recentChat?.counselor_id) {
+      const cLocal = localUsers.find((u) => String(u.id) === String(recentChat.counselor_id));
+      return {
+        id: String(recentChat.counselor_id),
+        name: cLocal?.name || targetName || 'Counselor',
+      };
+    }
+
+    const sharedReps = getLocalSharedReports();
+    const recentShare = sharedReps.find((r) => String(r.childId || '') === String(childId) && r.counselorId);
+    if (recentShare?.counselorId) {
+      return {
+        id: String(recentShare.counselorId),
+        name: recentShare.counselorName || targetName || 'Counselor',
+      };
+    }
+
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(childId))) {
+      try {
+        const { data: assign } = await supabaseAdmin
+          .from('counselor_child_assignments')
+          .select('counselor_id')
+          .eq('child_id', childId)
+          .eq('status', 'active')
+          .maybeSingle();
+        if (assign?.counselor_id) {
+          const { data: cp } = await supabaseAdmin
+            .from('counselor_profiles')
+            .select('full_name')
+            .eq('user_id', assign.counselor_id)
+            .maybeSingle();
+          return { id: String(assign.counselor_id), name: cp?.full_name || targetName || 'Counselor' };
+        }
+      } catch (e) { }
+    }
+  }
+
+  // Default to primary approved counselor so Parent requests reliably reach an active counselor
+  if (approvedLocal.length > 0) {
+    return { id: String(approvedLocal[0].id), name: approvedLocal[0].name || 'Counselor' };
+  }
+
+  if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const { data: sbApproved } = await supabaseAdmin
+        .from('counselor_profiles')
+        .select('user_id, full_name')
+        .eq('application_status', 'approved')
+        .limit(1);
+      if (sbApproved && sbApproved[0]?.user_id) {
+        return { id: String(sbApproved[0].user_id), name: sbApproved[0].full_name || 'Counselor' };
+      }
+    } catch (e) { }
+  }
+
+  return { id: '', name: targetName || 'School Counselor' };
+};
+
+app.get('/api/appointments', authenticateUser, async (req, res) => {
+  try {
+    const role = String(req.userRole || '').toLowerCase();
+    const aliases = new Set(getRecipientAliases(req.user));
+    let allLocal = getLocalAppointments();
+
+    // Merge Supabase appointments when available
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(req.user.id))) {
+      try {
+        let query = supabaseAdmin.from('appointments').select('*').order('scheduled_at', { ascending: false }).limit(200);
+        if (role === 'counselor') {
+          query = query.or(`counselor_id.eq.${req.user.id},counselor_id.is.null`);
+        } else if (role === 'parent') {
+          query = query.eq('parent_id', req.user.id);
+        } else if (role === 'child') {
+          query = query.eq('child_id', req.user.id);
+        }
+        const { data: sbApts } = await query;
+        if (Array.isArray(sbApts) && sbApts.length > 0) {
+          const map = new Map();
+          allLocal.forEach((a) => map.set(String(a.id), a));
+          sbApts.forEach((sa) => {
+            const k = String(sa.id);
+            if (!map.has(k)) map.set(k, sa);
+          });
+          allLocal = Array.from(map.values());
+        }
+      } catch (e) { }
+    }
+
+    let filtered = [];
+    if (role === 'admin') {
+      filtered = allLocal;
+    } else if (role === 'parent') {
+      const linkedChildren = await getParentLinkedChildIdsAndInfo(req.user);
+      filtered = allLocal.filter(
+        (a) =>
+          (a.parent_id && aliases.has(String(a.parent_id))) ||
+          (a.child_id && linkedChildren.has(String(a.child_id)))
+      );
+    } else if (role === 'counselor') {
+      filtered = allLocal.filter(
+        (a) =>
+          (a.counselor_id && aliases.has(String(a.counselor_id))) ||
+          (!a.counselor_id && (a.status === 'pending' || a.status === 'New'))
+      );
+    } else if (role === 'child') {
+      filtered = allLocal.filter((a) => a.child_id && aliases.has(String(a.child_id)));
+    }
+
+    filtered.sort((a, b) => new Date(b.created_at || b.scheduled_at || 0) - new Date(a.created_at || a.scheduled_at || 0));
+    return res.json({ success: true, appointments: filtered });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to load appointments.' });
+  }
+});
+
+app.post('/api/stress-assessments', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetChildId = String(req.userRole === 'admin' && body.child_id ? body.child_id : req.user.id).trim();
+    const rawScore = Number(body.final_stress_score ?? body.score);
+    if (!targetChildId || Number.isNaN(rawScore)) {
+      return res.status(400).json({ success: false, error: 'Valid child_id and final_stress_score are required.' });
+    }
+
+    const boundedScore = Math.round(Math.min(100, Math.max(0, rawScore)) * 10) / 10;
+    const stressLevel = String(body.stress_level || body.result_level || deriveStressLevelFromScore(boundedScore)).trim();
+    const dominantMood = String(body.dominant_mood || '').trim();
+    const source = String(body.source || 'live_assessment').trim();
+
+    const record = {
+      id: `asmt_${crypto.randomUUID()}`,
+      child_id: targetChildId,
+      child_email: String(req.user.email || body.child_email || '').trim().toLowerCase(),
+      questionnaire_score: body.questionnaire_score != null ? Number(body.questionnaire_score) : null,
+      mood_score: body.mood_score != null ? Number(body.mood_score) : null,
+      journal_score: body.journal_score != null ? Number(body.journal_score) : null,
+      final_stress_score: boundedScore,
+      stress_level: stressLevel,
+      dominant_mood: dominantMood,
+      contributing_factors: Array.isArray(body.contributing_factors) ? body.contributing_factors : [],
+      source,
+      created_at: new Date().toISOString(),
+    };
+
+    const existing = getLocalStressAssessments();
+    existing.unshift(record);
+    saveLocalStressAssessments(existing);
+
+    // Best-effort persist to Supabase stress_assessments table for UUID child users
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetChildId)) {
+      try {
+        await supabaseAdmin.from('stress_assessments').insert({
+          child_id: targetChildId,
+          questionnaire_score: record.questionnaire_score ?? Math.round(boundedScore),
+          mood_score: record.mood_score ?? 3,
+          journal_score: record.journal_score ?? 0,
+          final_stress_score: Math.round(boundedScore),
+          stress_level: stressLevel,
+          contributing_factors: record.contributing_factors,
+          created_at: record.created_at,
+        });
+      } catch (sbErr) { }
+    }
+
+    return res.status(201).json({ success: true, assessment: record });
+  } catch (err) {
+    console.error('Save stress assessment error:', err);
+    return res.status(500).json({ success: false, error: 'Could not save live stress assessment.' });
+  }
+});
+
+app.get('/api/parent/child-live-summary/:childId', authenticateUser, authorizeRole('parent', 'admin', 'counselor', 'child'), async (req, res) => {
+  try {
+    const targetChildId = String(req.params.childId || '').trim();
+    const role = String(req.userRole || '').toLowerCase();
+    const aliases = new Set(getRecipientAliases(req.user));
+
+    if (!targetChildId) {
+      return res.status(400).json({ success: false, error: 'childId is required.' });
+    }
+
+    if (role === 'parent') {
+      const linkedChildren = await getParentLinkedChildIdsAndInfo(req.user);
+      if (!linkedChildren.has(targetChildId)) {
+        return res.status(403).json({ success: false, error: 'Forbidden: Not your linked child.' });
+      }
+    } else if (role === 'child' && !aliases.has(targetChildId)) {
+      return res.status(403).json({ success: false, error: 'Forbidden: Child mismatch.' });
+    }
+
+    const childUser = getRegisteredUsers().find((u) => String(u.id) === targetChildId);
+    const targetChildEmail = String(childUser?.email || '').trim().toLowerCase();
+    const matchesChild = (idVal, emailVal) =>
+      String(idVal || '') === targetChildId ||
+      (targetChildEmail && emailVal && String(emailVal).trim().toLowerCase() === targetChildEmail);
+
+    // 1. Collect all timestamped live assessments (local store + Supabase + check-in score snapshots)
+    const assessmentCandidates = [];
+
+    getLocalStressAssessments()
+      .filter((a) => matchesChild(a.child_id, a.child_email))
+      .forEach((a) => {
+        assessmentCandidates.push({
+          ...a,
+          final_stress_score: Number(a.final_stress_score),
+          stress_level: a.stress_level || deriveStressLevelFromScore(a.final_stress_score),
+          dominant_mood: a.dominant_mood || '',
+          source: a.source || 'live_assessment',
+          created_at: a.created_at || new Date().toISOString(),
+        });
+      });
+
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetChildId)) {
+      try {
+        const { data: sbStress } = await supabaseAdmin
+          .from('stress_assessments')
+          .select('*')
+          .eq('child_id', targetChildId)
+          .order('created_at', { ascending: false })
+          .limit(10);
+        (sbStress || []).forEach((s) => {
+          assessmentCandidates.push({
+            ...s,
+            final_stress_score: Number(s.final_stress_score),
+            stress_level: s.stress_level || deriveStressLevelFromScore(s.final_stress_score),
+            source: 'live_assessment',
+          });
+        });
+      } catch (e) { }
+    }
+
+    // Include newer wellness check-in report scores (ignoring old past shares when newer assessment exists)
+    try {
+      const counselorShared = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'shared_reports.json'), 'utf8'));
+      if (Array.isArray(counselorShared)) {
+        counselorShared
+          .filter((r) => matchesChild(r.childId || r.child_id, r.childEmail) && r.score != null)
+          .forEach((r) => {
+            assessmentCandidates.push({
+              id: r.id,
+              child_id: targetChildId,
+              final_stress_score: Number(r.score),
+              stress_level: r.riskLevel || r.reportData?.level || deriveStressLevelFromScore(r.score),
+              dominant_mood: r.reportData?.dominantMood || r.dominantMood || '',
+              situationDiagnosis: r.reportData?.situationDiagnosis || '',
+              rootTriggers: r.reportData?.rootTriggers || [],
+              strengths: r.reportData?.strengths || [],
+              actionPlan: r.reportData?.actionPlan || [],
+              source: 'latest_checkin',
+              created_at: r.timestamp || r.created_at || new Date().toISOString(),
+            });
+          });
+      }
+    } catch (e) { }
+
+    try {
+      const parentShared = getLocalParentSharedReports();
+      parentShared
+        .filter((r) => matchesChild(r.childId || r.child_id, r.childEmail) && r.score != null)
+        .forEach((r) => {
+          assessmentCandidates.push({
+            id: r.id,
+            child_id: targetChildId,
+            final_stress_score: Number(r.score),
+            stress_level: r.riskLevel || deriveStressLevelFromScore(r.score),
+            dominant_mood: r.dominantMood || '',
+            situationDiagnosis: r.situationDiagnosis || '',
+            rootTriggers: r.rootTriggers || [],
+            strengths: r.strengths || [],
+            actionPlan: r.actionPlan || [],
+            source: 'parent_shared',
+            created_at: r.timestamp || r.created_at || new Date().toISOString(),
+          });
+        });
+    } catch (e) { }
+
+    assessmentCandidates.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+    const latestAssessment = assessmentCandidates[0] || null;
+    const prevAssessment = assessmentCandidates.find(
+      (a) => Math.abs(new Date(latestAssessment?.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()) > 60000
+    ) || assessmentCandidates[1] || null;
+
+    // 2. Collect real 7-day moods (local mood_entries + Supabase mood_entries)
+    const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const rawMoods = [];
+    getLocalMoodEntries()
+      .filter((m) => matchesChild(m.child_id, m.child_email))
+      .forEach((m) => {
+        if (new Date(m.created_at || 0).getTime() >= sevenDaysAgoMs) {
+          rawMoods.push(m);
+        }
+      });
+
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetChildId)) {
+      try {
+        const { data: sbMoods } = await supabaseAdmin
+          .from('mood_entries')
+          .select('mood, mood_score, source, created_at')
+          .eq('child_id', targetChildId)
+          .gte('created_at', new Date(sevenDaysAgoMs).toISOString())
+          .order('created_at', { ascending: true });
+        (sbMoods || []).forEach((m) => rawMoods.push(m));
+      } catch (e) { }
+    }
+
+    rawMoods.sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+
+    const daysArr = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const mapMoodEmoji = (moodStr, score) => {
+      const lower = String(moodStr || '').toLowerCase();
+      if (lower.includes('happy') || lower.includes('thriving') || lower.includes('joy')) return '😊';
+      if (lower.includes('calm') || lower.includes('peace')) return '😌';
+      if (lower.includes('frustrat') || lower.includes('angry')) return '😠';
+      if (lower.includes('anxious') || lower.includes('overwhelm') || lower.includes('worry')) return '😰';
+      if (lower.includes('sad') || lower.includes('low')) return '😢';
+      return Number(score) >= 4 ? '😊' : Number(score) <= 2 ? '😰' : '😐';
+    };
+
+    // Group or list up to last 7 entries cleanly
+    let moodHistory = rawMoods.slice(-7).map((entry) => {
+      const dt = new Date(entry.created_at || Date.now());
+      return {
+        label: daysArr[dt.getDay()],
+        value: Number(entry.mood_score) || 3,
+        topLabel: mapMoodEmoji(entry.mood, entry.mood_score),
+        mood: entry.mood,
+        created_at: entry.created_at,
+      };
+    });
+
+    if (moodHistory.length === 0 && assessmentCandidates.length > 0) {
+      moodHistory = assessmentCandidates.slice(0, 7).reverse().map((a) => {
+        const dt = new Date(a.created_at || Date.now());
+        const val = deriveMoodValueFromAssessment(a);
+        return {
+          label: daysArr[dt.getDay()],
+          value: val,
+          topLabel: mapMoodEmoji(a.dominant_mood, val),
+          mood: a.dominant_mood || a.stress_level,
+          created_at: a.created_at,
+        };
+      });
+    }
+
+    // 3. Compute accurate Live Emotional Trend (privacy-preserving: never returns journal text)
+    let trend = 'stable';
+    let trendText = 'Awaiting Check-in';
+    let trendSubtitle = 'Updates live after every mood log or wellness check-in';
+
+    if (latestAssessment) {
+      const riskLabel = String(latestAssessment.stress_level || 'Moderate').trim();
+      const riskKey = riskLabel.toLowerCase();
+      const moodTitle = String(latestAssessment.dominant_mood || rawMoods[rawMoods.length - 1]?.mood || '').trim();
+      const latestMs = new Date(latestAssessment.created_at || Date.now()).getTime();
+      const isToday = new Date(latestMs).toDateString() === new Date().toDateString();
+      const timeTag = isToday
+        ? `Today, ${new Date(latestMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        : new Date(latestMs).toLocaleDateString();
+
+      const sourceLabel = latestAssessment.source === 'parent_shared'
+        ? 'Shared snapshot'
+        : latestAssessment.source === 'face_scan'
+          ? 'Live face scan'
+          : 'Live wellness check-in';
+      trendSubtitle = `${sourceLabel} • Updated ${timeTag}`;
+
+      if (prevAssessment && latestAssessment.final_stress_score != null && prevAssessment.final_stress_score != null) {
+        const diff = Number(latestAssessment.final_stress_score) - Number(prevAssessment.final_stress_score);
+        if (diff <= -5) {
+          trend = 'improving';
+          trendText = moodTitle ? `Improving • ${moodTitle}` : 'Improving Wellness Trend';
+        } else if (diff >= 5) {
+          trend = 'declining';
+          trendText = moodTitle ? `Rising Stress • ${moodTitle}` : `${riskLabel} Risk (${latestAssessment.final_stress_score}/100)`;
+        } else {
+          trend = riskKey === 'low' ? 'improving' : (riskKey === 'high' || riskKey === 'critical' ? 'declining' : 'stable');
+          trendText = moodTitle ? `${riskLabel} Risk • ${moodTitle}` : `${riskLabel} Risk`;
+        }
+      } else {
+        trend = riskKey === 'low' ? 'improving' : (riskKey === 'high' || riskKey === 'critical' ? 'declining' : 'stable');
+        trendText = moodTitle ? `${riskLabel} Risk • ${moodTitle}` : `${riskLabel} Risk`;
+      }
+    }
+
+    // 4. Resolve Assigned Counselor cleanly via supabaseAdmin/local
+    const cInfo = await resolveCounselorInfoForAppointment({ childId: targetChildId });
+
+    return res.json({
+      success: true,
+      latestAssessment,
+      previousAssessment: prevAssessment,
+      moodHistory,
+      journalTrend: {
+        trend,
+        trendText,
+        subtitle: trendSubtitle,
+      },
+      assignedCounselor: cInfo.id
+        ? { user_id: cInfo.id, full_name: cInfo.name, specialization: 'Adolescent Wellbeing Counselor' }
+        : null,
+    });
+  } catch (err) {
+    console.error('Child live summary error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load live child telemetry.' });
+  }
+});
+
+app.get('/api/counselor/availability', authenticateUser, async (req, res) => {
+  try {
+    const role = String(req.userRole || '').toLowerCase();
+    const dateKey = extractLocalDateKey(req.query.date, new Date().toISOString()) || new Date().toISOString().split('T')[0];
+    let targetCounselorId = String(req.query.counselorId || '').trim();
+    let targetCounselorName = '';
+
+    if (!targetCounselorId) {
+      if (role === 'counselor') {
+        targetCounselorId = String(req.user.id);
+        targetCounselorName = String(req.user.user_metadata?.name || 'Counselor');
+      } else {
+        const childId = String(req.query.childId || (role === 'child' ? req.user.id : '')).trim();
+        const info = await resolveCounselorInfoForAppointment({ childId });
+        targetCounselorId = info.id || '';
+        targetCounselorName = info.name || 'School Counselor';
+      }
+    }
+
+    const summary = getCounselorAvailabilityForDate(targetCounselorId, dateKey);
+    if (!summary.counselorName && targetCounselorName) {
+      summary.counselorName = targetCounselorName;
+    }
+    return res.json({ success: true, ...summary });
+  } catch (err) {
+    console.error('Get counselor availability error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to load counselor availability.' });
+  }
+});
+
+app.put('/api/counselor/availability', authenticateUser, authorizeRole('counselor', 'admin'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetCounselorId = String((req.userRole === 'admin' && body.counselor_id) ? body.counselor_id : req.user.id).trim();
+    const dateKey = extractLocalDateKey(body.date, new Date().toISOString()) || new Date().toISOString().split('T')[0];
+    const isOff = Boolean(body.is_off);
+    const applyAsDefault = Boolean(body.apply_as_default);
+
+    const normalizedSlots = Array.isArray(body.slots)
+      ? Array.from(new Set(body.slots.map(normalizeTimeSlot).filter(Boolean))).sort(
+          (a, b) => (parseTimeToMinutes(a) || 0) - (parseTimeToMinutes(b) || 0)
+        )
+      : [];
+
+    const store = getLocalCounselorAvailabilityStore();
+    const prev = store[targetCounselorId] || {
+      counselor_id: targetCounselorId,
+      counselorName: String(req.user.user_metadata?.name || body.counselorName || 'Counselor'),
+      daily_default_slots: [...DEFAULT_COUNSELOR_SLOTS],
+      date_overrides: {},
+    };
+
+    const nextOverrides = { ...(prev.date_overrides || {}) };
+    nextOverrides[dateKey] = {
+      is_off: isOff,
+      slots: isOff ? [] : normalizedSlots,
+      confirmed_at: new Date().toISOString(),
+    };
+
+    const nextDefaultSlots = applyAsDefault
+      ? normalizedSlots
+      : (Array.isArray(body.daily_default_slots)
+          ? Array.from(new Set(body.daily_default_slots.map(normalizeTimeSlot).filter(Boolean))).sort(
+              (a, b) => (parseTimeToMinutes(a) || 0) - (parseTimeToMinutes(b) || 0)
+            )
+          : prev.daily_default_slots);
+
+    store[targetCounselorId] = {
+      ...prev,
+      counselor_id: targetCounselorId,
+      counselorName: String(req.user.user_metadata?.name || prev.counselorName || 'Counselor'),
+      daily_default_slots: nextDefaultSlots,
+      date_overrides: nextOverrides,
+      updated_at: new Date().toISOString(),
+    };
+    saveLocalCounselorAvailabilityStore(store);
+
+    const summary = getCounselorAvailabilityForDate(targetCounselorId, dateKey);
+    return res.json({ success: true, ...summary });
+  } catch (err) {
+    console.error('Update counselor availability error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to save counselor availability.' });
+  }
+});
+
+app.post('/api/appointments', authenticateUser, authorizeRole('parent', 'counselor', 'admin'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const role = String(req.userRole || '').toLowerCase();
+    const targetChildId = String(body.child_id || '').trim();
+    if (!targetChildId) {
+      return res.status(400).json({ success: false, error: 'Please select a child for the appointment.' });
+    }
+
+    let resolvedChildName = String(body.childName || '').trim();
+    let parentId = role === 'parent' ? String(req.user.id) : String(body.parent_id || '').trim();
+    let parentName = String(req.user.user_metadata?.name || req.user.email?.split('@')[0] || 'Parent');
+
+    if (role === 'parent') {
+      const linkedChildren = await getParentLinkedChildIdsAndInfo(req.user);
+      if (!linkedChildren.has(targetChildId)) {
+        return res.status(403).json({ success: false, error: 'You can only request appointments for your own linked children.' });
+      }
+      if (!resolvedChildName) {
+        resolvedChildName = linkedChildren.get(targetChildId)?.name || 'Child';
+      }
+    }
+
+    const counselorInfo = role === 'counselor'
+      ? { id: String(req.user.id), name: String(req.user.user_metadata?.name || body.counselorName || 'Counselor') }
+      : await resolveCounselorInfoForAppointment({
+          preferredCounselorId: body.counselor_id,
+          preferredCounselorName: body.counselorName,
+          childId: targetChildId,
+        });
+
+    const preferredDate = extractLocalDateKey(
+      body.preferred_date,
+      body.scheduled_at || new Date(Date.now() + 86400000).toISOString()
+    );
+    const preferredTime = normalizeTimeSlot(body.preferred_time || '10:00 AM') || String(body.preferred_time || '10:00 AM').trim();
+    const scheduledAt = buildScheduledIsoFromDateAndTime(preferredDate, preferredTime);
+    const notes = String(body.notes || 'Counseling consultation requested').trim();
+    const status = role === 'counselor' ? String(body.status || 'Confirmed') : 'pending';
+
+    if (counselorInfo.id) {
+      const avail = getCounselorAvailabilityForDate(counselorInfo.id, preferredDate);
+      if (avail.is_off) {
+        return res.status(400).json({
+          success: false,
+          error: `${counselorInfo.name || 'Counselor'} is unavailable on ${preferredDate}. Please select another date.`,
+        });
+      }
+      if (role === 'parent' && avail.has_custom_override) {
+        const reqMin = parseTimeToMinutes(preferredTime);
+        const matchesFree = avail.free_slots.some((s) => parseTimeToMinutes(s) === reqMin);
+        if (!matchesFree) {
+          return res.status(400).json({
+            success: false,
+            error: avail.open_slots.length > 0
+              ? `${counselorInfo.name || 'Counselor'} is not free at ${preferredTime} on ${preferredDate}. Free slots: ${avail.open_slots.join(', ')}.`
+              : `${counselorInfo.name || 'Counselor'} has no open slots left on ${preferredDate}.`,
+          });
+        }
+      }
+    }
+
+    const conflict = findScheduleConflict({
+      counselorId: counselorInfo.id,
+      childId: targetChildId,
+      dateKey: preferredDate,
+      timeStr: preferredTime,
+    });
+    if (conflict) {
+      return res.status(409).json({
+        success: false,
+        error: `Time slot overlap! ${conflict.date} at ${conflict.time} is already booked (${conflict.withChild}). Please choose a different time.`,
+        conflict,
+      });
+    }
+
+    const record = {
+      id: `apt_${crypto.randomUUID()}`,
+      child_id: targetChildId,
+      childName: resolvedChildName || 'Child',
+      parent_id: parentId || null,
+      parentName: role === 'parent' ? parentName : (body.parentName || ''),
+      counselor_id: counselorInfo.id || null,
+      counselorName: counselorInfo.name || 'School Counselor',
+      preferred_date: preferredDate,
+      preferred_time: preferredTime,
+      scheduled_at: scheduledAt,
+      status,
+      notes,
+      meeting_link: role === 'counselor' ? (body.meeting_link || `https://meet.jit.si/AlphaCare-${Date.now().toString(36)}`) : '',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const existing = getLocalAppointments();
+    existing.unshift(record);
+    saveLocalAppointments(existing);
+
+    // Best-effort sync to Supabase appointments table when UUIDs match auth
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetChildId)) {
+      try {
+        await supabaseAdmin.from('appointments').insert({
+          child_id: targetChildId,
+          parent_id: /^[0-9a-f-]{36}$/i.test(String(parentId)) ? parentId : null,
+          counselor_id: /^[0-9a-f-]{36}$/i.test(String(counselorInfo.id)) ? counselorInfo.id : null,
+          scheduled_at: scheduledAt,
+          status,
+          notes,
+        });
+      } catch (sbErr) { }
+    }
+
+    // Notify counselor (when Parent submits request) or Parent+Child (when Counselor schedules)
+    if (role === 'parent') {
+      const targetRecipientIds = new Set();
+      if (counselorInfo.id) {
+        targetRecipientIds.add(counselorInfo.id);
+      } else {
+        getRegisteredUsers()
+          .filter((u) => String(u.role || '').toLowerCase() === 'counselor' && String(u.application_status || '').toLowerCase() === 'approved')
+          .forEach((u) => targetRecipientIds.add(String(u.id)));
+      }
+      for (const cId of targetRecipientIds) {
+        try {
+          await createNotification({
+            recipientId: cId,
+            type: 'meeting_invite',
+            title: `🗓️ New Appointment Request for ${record.childName}`,
+            message: `${parentName} requested a consultation on ${preferredDate} (${preferredTime}): "${notes.slice(0, 90)}"`,
+            relatedEntityId: record.id,
+            relatedRoute: 'CounselorDashboard',
+          });
+        } catch (e) { }
+      }
+    }
+
+    return res.status(201).json({ success: true, appointment: record });
+  } catch (err) {
+    console.error('Create appointment error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to create appointment request.' });
+  }
+});
+
+app.patch('/api/appointments/:id/status', authenticateUser, authorizeRole('counselor', 'parent', 'admin'), async (req, res) => {
+  try {
+    const aptId = String(req.params.id || '').trim();
+    const role = String(req.userRole || '').toLowerCase();
+    const aliases = new Set(getRecipientAliases(req.user));
+    const { status, preferred_date, preferred_time, scheduled_at, meeting_link, counselor_notes } = req.body || {};
+
+    if (!status) {
+      return res.status(400).json({ success: false, error: 'Status is required.' });
+    }
+
+    const appointments = getLocalAppointments();
+    const idx = appointments.findIndex((a) => String(a.id) === aptId);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, error: 'Appointment not found.' });
+    }
+
+    const current = appointments[idx];
+    if (role === 'parent') {
+      const linkedChildren = await getParentLinkedChildIdsAndInfo(req.user);
+      const owns = (current.parent_id && aliases.has(String(current.parent_id))) || (current.child_id && linkedChildren.has(String(current.child_id)));
+      if (!owns) {
+        return res.status(403).json({ success: false, error: 'Forbidden: Not your family appointment.' });
+      }
+      if (String(status) !== 'Cancelled') {
+        return res.status(403).json({ success: false, error: 'Parents can only cancel an appointment request.' });
+      }
+    } else if (role === 'counselor') {
+      const isAssignedOrUnclaimed = !current.counselor_id || aliases.has(String(current.counselor_id));
+      if (!isAssignedOrUnclaimed) {
+        return res.status(403).json({ success: false, error: 'Forbidden: This appointment is assigned to another counselor.' });
+      }
+    }
+
+    const effectiveCounselorId = role === 'counselor' && !current.counselor_id ? String(req.user.id) : (current.counselor_id || '');
+    const effectiveDate = extractLocalDateKey(preferred_date || current.preferred_date, scheduled_at || current.scheduled_at);
+    const effectiveTime = normalizeTimeSlot(preferred_time || current.preferred_time || '10:00 AM') || String(preferred_time || current.preferred_time || '10:00 AM').trim();
+    const effectiveScheduledAt = (preferred_date || preferred_time)
+      ? buildScheduledIsoFromDateAndTime(effectiveDate, effectiveTime)
+      : (scheduled_at || current.scheduled_at);
+
+    if (String(status) === 'Confirmed') {
+      const conflict = findScheduleConflict({
+        counselorId: effectiveCounselorId,
+        childId: current.child_id,
+        dateKey: effectiveDate,
+        timeStr: effectiveTime,
+        excludeAppointmentId: aptId,
+      });
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          error: `Time overlap! You already have a ${conflict.source === 'appointment' ? 'confirmed appointment' : 'scheduled video call'} on ${conflict.date} at ${conflict.time} (${conflict.withChild}). Pick a different free time or cancel the other session.`,
+          conflict,
+        });
+      }
+    }
+
+    if (String(status) === 'Completed') {
+      const parsedMs = effectiveScheduledAt ? new Date(effectiveScheduledAt).getTime() : null;
+      const startMs = effectiveDate && parseTimeToMinutes(effectiveTime) !== null
+        ? new Date(buildScheduledIsoFromDateAndTime(effectiveDate, effectiveTime)).getTime()
+        : (parsedMs && !Number.isNaN(parsedMs) ? parsedMs : null);
+
+      if (startMs && startMs > Date.now()) {
+        return res.status(400).json({
+          success: false,
+          error: `Cannot mark a future appointment (${effectiveDate || new Date(startMs).toLocaleDateString()} at ${effectiveTime || 'scheduled time'}) as Completed before the session begins.`,
+        });
+      }
+    }
+
+    const counselorName = role === 'counselor'
+      ? (req.user.user_metadata?.name || current.counselorName || 'Counselor')
+      : (current.counselorName || 'Counselor');
+
+    const finalMeetingLink = status === 'Confirmed'
+      ? (meeting_link || current.meeting_link || `https://meet.jit.si/AlphaCare-${aptId.replace(/[^a-zA-Z0-9]/g, '').slice(-8)}`)
+      : (meeting_link || current.meeting_link || '');
+
+    const updated = {
+      ...current,
+      status,
+      counselor_id: effectiveCounselorId || current.counselor_id,
+      counselorName,
+      preferred_date: effectiveDate || current.preferred_date,
+      preferred_time: effectiveTime,
+      scheduled_at: effectiveScheduledAt,
+      meeting_link: finalMeetingLink,
+      counselor_notes: counselor_notes !== undefined ? counselor_notes : (current.counselor_notes || ''),
+      updated_at: new Date().toISOString(),
+    };
+    appointments[idx] = updated;
+    saveLocalAppointments(appointments);
+
+    // If Counselor confirms a Parent request, also post a meeting card in the (counselor, child) chat so CounselorChat Meetings History shows it automatically
+    if (status === 'Confirmed' && updated.counselor_id && updated.child_id) {
+      try {
+        const msgs = getLocalCounselorMessages();
+        const meetingDate = updated.preferred_date || (updated.scheduled_at ? String(updated.scheduled_at).split('T')[0] : '');
+        const alreadyPosted = msgs.some((m) => String(m.id) === `apt_meet_${aptId}`);
+        if (!alreadyPosted) {
+          msgs.push({
+            id: `apt_meet_${aptId}`,
+            counselor_id: String(updated.counselor_id),
+            child_id: String(updated.child_id),
+            sender_id: String(req.user.id),
+            sender_role: role === 'counselor' ? 'counselor' : 'parent',
+            message_type: 'meeting_invite',
+            message: `🗓️ Counseling appointment confirmed for ${meetingDate} at ${updated.preferred_time}`,
+            metadata: {
+              topic: 'Parent-Requested Counseling Consultation',
+              date: meetingDate,
+              time: updated.preferred_time,
+              link: finalMeetingLink,
+            },
+            created_at: new Date().toISOString(),
+          });
+          saveLocalCounselorMessages(msgs);
+        }
+      } catch (e) { }
+    }
+
+    // Notify Parent & Child about appointment status change
+    const statusNotifType = status === 'Cancelled' ? 'meeting_cancel' : 'meeting_update';
+    const notifyTargets = [updated.parent_id, updated.child_id].filter(Boolean);
+    for (const rId of new Set(notifyTargets.map(String))) {
+      try {
+        await createNotification({
+          recipientId: rId,
+          type: statusNotifType,
+          title: status === 'Confirmed'
+            ? `✅ Appointment Confirmed (${updated.preferred_date})`
+            : status === 'Cancelled'
+              ? `❌ Appointment Cancelled (${updated.preferred_date})`
+              : `📋 Appointment Updated: ${status}`,
+          message: status === 'Confirmed'
+            ? `${counselorName} confirmed the counseling session for ${updated.childName} on ${updated.preferred_date} at ${updated.preferred_time}.`
+            : `${counselorName} updated the appointment for ${updated.childName} to "${status}".`,
+          relatedEntityId: updated.id,
+          relatedRoute: rId === String(updated.parent_id) ? 'ParentDashboard' : 'CounselorChat',
+        });
+      } catch (e) { }
+    }
+
+    return res.json({ success: true, appointment: updated });
+  } catch (err) {
+    console.error('Update appointment status error:', err);
+    return res.status(500).json({ success: false, error: 'Failed to update appointment status.' });
   }
 });
 
@@ -5423,36 +7058,56 @@ app.get('/api/activities', async (req, res) => {
 app.post('/api/activities/log', authenticateUser, authorizeRole('child', 'admin'), async (req, res) => {
   try {
     const user = req.user;
-    const { activity_id, activity_title, category, duration_seconds = 180, feedback = 'helpful' } = req.body;
+    const { activity_id, activity_title, category, duration_seconds = 180, feedback = 'helpful' } = req.body || {};
     const userRole = req.userRole;
 
     if (userRole !== 'child' && userRole !== 'admin') {
       return res.status(403).json({ error: 'Only children can log activity completions.' });
     }
 
-    const { data: logEntry, error } = await supabaseAdmin
-      .from('wellness_activity_logs')
-      .insert({
-        child_id: user.id,
-        activity_id: activity_id || 'act_general',
-        activity_title: activity_title || 'Mindful Activity',
-        category: category || 'Relaxation',
-        duration_seconds,
-        completed: true,
-        feedback,
-        completed_at: new Date().toISOString()
-      })
-      .select()
-      .maybeSingle();
+    const nowIso = new Date().toISOString();
+    const localRecord = {
+      id: `act_${crypto.randomUUID()}`,
+      child_id: String(user.id),
+      child_email: String(user.email || '').trim().toLowerCase(),
+      activity_id: String(activity_id || 'act_general'),
+      activity_title: String(activity_title || 'Mindful Activity'),
+      category: String(category || 'Relaxation'),
+      duration_seconds: Number(duration_seconds) || 180,
+      completed: true,
+      feedback: String(feedback || 'helpful'),
+      completed_at: nowIso,
+    };
 
-    if (error) {
-      console.warn('Activity log DB note:', error.message);
+    const existingLogs = getLocalActivityLogs();
+    existingLogs.unshift(localRecord);
+    saveLocalActivityLogs(existingLogs);
+
+    let dbEntry = null;
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(user.id))) {
+      try {
+        const { data: logEntry, error } = await supabaseAdmin
+          .from('wellness_activity_logs')
+          .insert({
+            child_id: user.id,
+            activity_id: localRecord.activity_id,
+            activity_title: localRecord.activity_title,
+            category: localRecord.category,
+            duration_seconds: localRecord.duration_seconds,
+            completed: true,
+            feedback: localRecord.feedback,
+            completed_at: nowIso
+          })
+          .select()
+          .maybeSingle();
+        if (!error && logEntry) dbEntry = logEntry;
+      } catch (dbErr) { }
     }
 
     return res.json({
       success: true,
       message: 'Great job! Wellness activity recorded successfully. 🌟',
-      entry: logEntry || { activity_id, completed_at: new Date().toISOString() }
+      entry: dbEntry || localRecord
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to record activity log' });
@@ -5465,19 +7120,20 @@ app.get('/api/activities/progress', authenticateUser, authorizeRole('child', 'pa
     const user = req.user;
     const userRole = req.userRole;
     const { child_id } = req.query;
-    let targetChildId = user.id;
+    let targetChildId = String(user.id);
 
     if (userRole === 'child') {
-      targetChildId = user.id;
+      targetChildId = String(user.id);
     } else if (userRole === 'parent') {
       if (!child_id) {
         return res.status(400).json({ error: 'child_id is required' });
       }
-      const isOwned = await verifyChildOwnership(user.id, child_id);
+      const linked = await getParentLinkedChildIdsAndInfo(user);
+      const isOwned = linked.has(String(child_id)) || await verifyChildOwnership(user.id, child_id);
       if (!isOwned) {
         return res.status(403).json({ error: 'Forbidden: Unauthorized child' });
       }
-      targetChildId = child_id;
+      targetChildId = String(child_id);
     } else if (userRole === 'counselor') {
       if (!child_id) {
         return res.status(400).json({ error: 'child_id is required' });
@@ -5486,39 +7142,56 @@ app.get('/api/activities/progress', authenticateUser, authorizeRole('child', 'pa
       if (!isAssigned) {
         return res.status(403).json({ error: 'Forbidden: You are not assigned to this patient case.' });
       }
-      targetChildId = child_id;
+      targetChildId = String(child_id);
+    } else if (child_id) {
+      targetChildId = String(child_id);
     }
 
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+    const targetUser = getRegisteredUsers().find((u) => String(u.id) === targetChildId);
+    const targetEmail = String(targetUser?.email || (userRole === 'child' ? user.email : '') || '').trim().toLowerCase();
 
-    const { data: allLogs, error } = await supabaseAdmin
-      .from('wellness_activity_logs')
-      .select('*')
-      .eq('child_id', targetChildId)
-      .order('completed_at', { ascending: false });
+    const mergedLogs = getLocalActivityLogs().filter(
+      (l) => String(l.child_id || '') === targetChildId || (targetEmail && l.child_email === targetEmail)
+    );
 
-    const logs = allLogs || [];
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(targetChildId)) {
+      try {
+        const { data: sbLogs } = await supabaseAdmin
+          .from('wellness_activity_logs')
+          .select('*')
+          .eq('child_id', targetChildId)
+          .order('completed_at', { ascending: false });
+        (sbLogs || []).forEach((sl) => {
+          if (!mergedLogs.some((m) => String(m.id) === String(sl.id))) {
+            mergedLogs.push(sl);
+          }
+        });
+      } catch (e) { }
+    }
+
+    mergedLogs.sort((a, b) => new Date(b.completed_at || 0).getTime() - new Date(a.completed_at || 0).getTime());
+    const logs = mergedLogs;
     const totalCompleted = logs.length;
-    const thisWeekLogs = logs.filter(l => l.completed_at >= sevenDaysAgo);
+    const thisWeekLogs = logs.filter((l) => (l.completed_at || '') >= sevenDaysAgo);
     const thisWeekCount = thisWeekLogs.length;
 
-    // Category breakdown
     const categoryCounts = {};
-    logs.forEach(l => {
-      categoryCounts[l.category] = (categoryCounts[l.category] || 0) + 1;
+    logs.forEach((l) => {
+      const cat = l.category || 'Wellbeing';
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
     });
 
     let mostPracticed = 'Breathing';
     let maxCount = 0;
-    Object.keys(categoryCounts).forEach(c => {
+    Object.keys(categoryCounts).forEach((c) => {
       if (categoryCounts[c] > maxCount) {
         maxCount = categoryCounts[c];
         mostPracticed = c;
       }
     });
 
-    // Calculate streak days
-    const uniqueDays = new Set(logs.map(l => l.completed_at ? l.completed_at.split('T')[0] : ''));
+    const uniqueDays = new Set(logs.map((l) => l.completed_at ? l.completed_at.split('T')[0] : ''));
     const streak = Math.min(uniqueDays.size, 7) || (totalCompleted > 0 ? 1 : 0);
 
     return res.json({
@@ -5544,17 +7217,17 @@ app.get('/api/activities/progress', authenticateUser, authorizeRole('child', 'pa
 app.get('/api/progress/recovery', authenticateUser, authorizeRole('child', 'parent', 'counselor', 'admin'), async (req, res) => {
   try {
     const user = req.user;
-    const userRole = req.userRole;
-    let targetChildId = req.query.child_id;
+    const userRole = String(req.userRole || '').toLowerCase();
+    let targetChildId = String(req.query.child_id || '').trim();
 
-    // RBAC & Anti-IDOR Validation
     if (userRole === 'child') {
-      targetChildId = user.id; // Child can ONLY query their own recovery progress
+      targetChildId = String(user.id);
     } else if (userRole === 'parent') {
       if (!targetChildId) {
         return res.status(400).json({ error: 'child_id parameter is required for parent access' });
       }
-      const isOwned = await verifyChildOwnership(user.id, targetChildId);
+      const linked = await getParentLinkedChildIdsAndInfo(user);
+      const isOwned = linked.has(targetChildId) || await verifyChildOwnership(user.id, targetChildId);
       if (!isOwned) {
         return res.status(403).json({ error: 'Forbidden: You are not authorized to access this child progress profile.' });
       }
@@ -5563,106 +7236,223 @@ app.get('/api/progress/recovery', authenticateUser, authorizeRole('child', 'pare
         return res.status(400).json({ error: 'child_id parameter is required for counselor access' });
       }
       const isAssigned = await verifyCounselorAssignment(user.id, targetChildId);
-      if (!isAssigned) {
+      const hasShared = getLocalSharedReports().some((r) => String(r.childId || '') === targetChildId);
+      if (!isAssigned && !hasShared) {
         return res.status(403).json({ error: 'Forbidden: You are not authorized to access this patient case.' });
       }
     } else if (userRole === 'admin') {
-      // Admin authorized
+      if (!targetChildId) targetChildId = String(user.id);
     } else {
       return res.status(403).json({ error: 'Forbidden: Unauthorized role.' });
     }
 
-    // 1. Fetch child profile
-    const { data: childProfile } = await supabaseAdmin
-      .from('child_profiles')
-      .select('user_id, name, age')
-      .eq('user_id', targetChildId)
-      .maybeSingle();
+    const childLocal = getRegisteredUsers().find((u) => String(u.id) === targetChildId);
+    const targetEmail = String(childLocal?.email || (userRole === 'child' ? user.email : '') || '').trim().toLowerCase();
+    const belongsToChild = (idVal, emailVal) =>
+      String(idVal || '') === targetChildId ||
+      (targetEmail && emailVal && String(emailVal).trim().toLowerCase() === targetEmail);
 
-    // 2. Fetch mood entries for current period (last 7 days) and previous period (7-14 days ago)
+    let childNameResolved = childLocal?.name || childLocal?.username || (userRole === 'child' ? user.user_metadata?.name : '') || 'Child';
+    if (/^[0-9a-f-]{36}$/i.test(targetChildId) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { data: childProfile } = await supabaseAdmin
+          .from('child_profiles')
+          .select('user_id, name')
+          .eq('user_id', targetChildId)
+          .maybeSingle();
+        if (childProfile?.name) childNameResolved = childProfile.name;
+      } catch (e) { }
+    }
+
     const now = new Date();
     const currentStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const previousStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
-    const { data: moodEntries } = await supabaseAdmin
-      .from('mood_entries')
-      .select('id, mood, mood_score, created_at')
-      .eq('child_id', targetChildId)
-      .gte('created_at', previousStart.toISOString())
-      .order('created_at', { ascending: true });
+    // 1. Merge mood entries (local mood_entries.json + Supabase mood_entries)
+    const allMoods = [];
+    getLocalMoodEntries()
+      .filter((m) => belongsToChild(m.child_id, m.child_email))
+      .forEach((m) => {
+        if (new Date(m.created_at || 0) >= previousStart) allMoods.push(m);
+      });
+    if (/^[0-9a-f-]{36}$/i.test(targetChildId) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { data: sbMoods } = await supabaseAdmin
+          .from('mood_entries')
+          .select('id, mood, mood_score, source, created_at')
+          .eq('child_id', targetChildId)
+          .gte('created_at', previousStart.toISOString())
+          .order('created_at', { ascending: true });
+        (sbMoods || []).forEach((m) => {
+          if (!allMoods.some((x) => x.id && String(x.id) === String(m.id))) allMoods.push(m);
+        });
+      } catch (e) { }
+    }
+    allMoods.sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
 
-    const allMoods = moodEntries || [];
-    const currentMoods = allMoods.filter(m => new Date(m.created_at) >= currentStart);
-    const prevMoods = allMoods.filter(m => new Date(m.created_at) < currentStart);
+    const currentMoods = allMoods.filter((m) => new Date(m.created_at || 0) >= currentStart);
+    const prevMoods = allMoods.filter((m) => new Date(m.created_at || 0) < currentStart);
 
     const avgCurrentMood = currentMoods.length > 0
-      ? Number((currentMoods.reduce((acc, m) => acc + (m.mood_score || 3), 0) / currentMoods.length).toFixed(1))
+      ? Number((currentMoods.reduce((acc, m) => acc + (Number(m.mood_score) || 3), 0) / currentMoods.length).toFixed(1))
       : null;
     const avgPrevMood = prevMoods.length > 0
-      ? Number((prevMoods.reduce((acc, m) => acc + (m.mood_score || 3), 0) / prevMoods.length).toFixed(1))
+      ? Number((prevMoods.reduce((acc, m) => acc + (Number(m.mood_score) || 3), 0) / prevMoods.length).toFixed(1))
       : null;
 
-    // 3. Fetch stress assessments
-    const { data: stressAssessments } = await supabaseAdmin
-      .from('questionnaire_responses')
-      .select('id, stress_level, final_stress_score, created_at')
-      .eq('child_id', targetChildId)
-      .gte('created_at', previousStart.toISOString())
-      .order('created_at', { ascending: true });
+    // 2. Merge stress assessments (local stress_assessments + shared check-in scores + Supabase)
+    const allAssessments = [];
+    getLocalStressAssessments()
+      .filter((a) => belongsToChild(a.child_id, a.child_email))
+      .forEach((a) => allAssessments.push({
+        id: a.id,
+        stress_level: a.stress_level,
+        final_stress_score: Number(a.final_stress_score),
+        dominant_mood: a.dominant_mood || '',
+        created_at: a.created_at,
+      }));
+    getLocalSharedReports()
+      .filter((r) => belongsToChild(r.childId || r.child_id, r.childEmail) && r.score != null)
+      .forEach((r) => allAssessments.push({
+        id: r.id,
+        stress_level: r.riskLevel,
+        final_stress_score: Number(r.score),
+        dominant_mood: r.reportData?.dominantMood || '',
+        created_at: r.timestamp || r.created_at,
+      }));
+    getLocalParentSharedReports()
+      .filter((r) => belongsToChild(r.childId || r.child_id, r.childEmail) && r.score != null)
+      .forEach((r) => allAssessments.push({
+        id: r.id,
+        stress_level: r.riskLevel,
+        final_stress_score: Number(r.score),
+        dominant_mood: r.dominantMood || '',
+        created_at: r.timestamp || r.created_at,
+      }));
 
-    const allAssessments = stressAssessments || [];
-    const currentAssessments = allAssessments.filter(a => new Date(a.created_at) >= currentStart);
-    const prevAssessments = allAssessments.filter(a => new Date(a.created_at) < currentStart);
+    if (/^[0-9a-f-]{36}$/i.test(targetChildId) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { data: sbStress } = await supabaseAdmin
+          .from('stress_assessments')
+          .select('id, stress_level, final_stress_score, created_at')
+          .eq('child_id', targetChildId)
+          .gte('created_at', previousStart.toISOString())
+          .order('created_at', { ascending: true });
+        (sbStress || []).forEach((s) => allAssessments.push(s));
+      } catch (e) { }
+    }
+
+    allAssessments.sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+    const currentAssessments = allAssessments.filter((a) => new Date(a.created_at || 0) >= currentStart);
+    const prevAssessments = allAssessments.filter((a) => new Date(a.created_at || 0) < currentStart);
 
     const avgCurrentStress = currentAssessments.length > 0
-      ? Math.round(currentAssessments.reduce((acc, a) => acc + (a.final_stress_score || 40), 0) / currentAssessments.length)
-      : (allAssessments.length > 0 ? allAssessments[allAssessments.length - 1].final_stress_score : null);
-
+      ? Math.round(currentAssessments.reduce((acc, a) => acc + (Number(a.final_stress_score) || 40), 0) / currentAssessments.length)
+      : (allAssessments.length > 0 ? Math.round(Number(allAssessments[allAssessments.length - 1].final_stress_score) || 40) : null);
     const avgPrevStress = prevAssessments.length > 0
-      ? Math.round(prevAssessments.reduce((acc, a) => acc + (a.final_stress_score || 40), 0) / prevAssessments.length)
+      ? Math.round(prevAssessments.reduce((acc, a) => acc + (Number(a.final_stress_score) || 40), 0) / prevAssessments.length)
       : null;
 
-    // 4. Fetch completed wellness activities
-    const { data: activityLogs } = await supabaseAdmin
-      .from('wellness_activity_logs')
-      .select('id, activity_title, category, duration_minutes, completed_at')
-      .eq('child_id', targetChildId)
-      .order('completed_at', { ascending: false });
+    // 3. Merge completed wellness activities (activity_logs.json + Supabase + check-in milestones)
+    const allActivities = [];
+    getLocalActivityLogs()
+      .filter((a) => belongsToChild(a.child_id, a.child_email))
+      .forEach((a) => allActivities.push(a));
 
-    const allActivities = activityLogs || [];
-    const currentActivities = allActivities.filter(a => new Date(a.completed_at) >= currentStart);
+    if (/^[0-9a-f-]{36}$/i.test(targetChildId) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { data: sbActs } = await supabaseAdmin
+          .from('wellness_activity_logs')
+          .select('id, activity_title, category, completed_at')
+          .eq('child_id', targetChildId)
+          .order('completed_at', { ascending: false });
+        (sbActs || []).forEach((sa) => {
+          if (!allActivities.some((x) => String(x.id) === String(sa.id))) allActivities.push(sa);
+        });
+      } catch (e) { }
+    }
+
+    // Count completed wellness assessments & face scans that may predate activity_logs as real completed wellness check-in activities
+    const seenDaysAndKinds = new Set(
+      allActivities.map((a) => `${String(a.activity_id || a.activity_title || '')}_${String(a.completed_at || '').split('T')[0]}`)
+    );
+    allAssessments.forEach((asmt) => {
+      const day = String(asmt.created_at || '').split('T')[0];
+      const key = `checkin_${day}`;
+      if (!seenDaysAndKinds.has(key) && !seenDaysAndKinds.has(`wellness_checkin_${day}`)) {
+        seenDaysAndKinds.add(key);
+        allActivities.push({
+          id: `act_checkin_${asmt.id}`,
+          activity_id: 'wellness_checkin',
+          activity_title: 'Wellness Check-In Assessment',
+          category: 'Check-In',
+          completed_at: asmt.created_at,
+        });
+      }
+    });
+    allMoods.forEach((m) => {
+      if (m.source === 'face_scan') {
+        const day = String(m.created_at || '').split('T')[0];
+        const key = `face_emotion_scan_${day}`;
+        if (!seenDaysAndKinds.has(key)) {
+          seenDaysAndKinds.add(key);
+          allActivities.push({
+            id: `act_face_${m.id || day}`,
+            activity_id: 'face_emotion_scan',
+            activity_title: 'Face Emotion AI Scan',
+            category: 'Emotion Scan',
+            completed_at: m.created_at,
+          });
+        }
+      }
+    });
+
+    allActivities.sort((a, b) => new Date(b.completed_at || 0).getTime() - new Date(a.completed_at || 0).getTime());
+    const currentActivities = allActivities.filter((a) => new Date(a.completed_at || 0) >= currentStart);
     const completedActivitiesCount = allActivities.length;
     const recentActivitiesCount = currentActivities.length;
 
-    // 5. Fetch counseling meetings / sessions (from appointments & session notes)
-    const { data: appointmentsList } = await supabaseAdmin
-      .from('appointments')
-      .select('id, scheduled_at, status, notes')
-      .eq('child_id', targetChildId)
-      .order('scheduled_at', { ascending: false });
+    // 4. Merge counseling meetings / sessions (appointments.json + Supabase appointments + session notes)
+    const allAppointments = getLocalAppointments().filter((a) => belongsToChild(a.child_id, a.childEmail));
+    let sbSessionNotesCount = 0;
+    if (/^[0-9a-f-]{36}$/i.test(targetChildId) && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { data: sbApts } = await supabaseAdmin
+          .from('appointments')
+          .select('id, scheduled_at, status, notes')
+          .eq('child_id', targetChildId)
+          .order('scheduled_at', { ascending: false });
+        (sbApts || []).forEach((sa) => {
+          if (!allAppointments.some((x) => String(x.id) === String(sa.id))) allAppointments.push(sa);
+        });
+        const { data: sessionNotes } = await supabaseAdmin
+          .from('counseling_session_notes')
+          .select('id')
+          .eq('child_id', targetChildId);
+        sbSessionNotesCount = (sessionNotes || []).length;
+      } catch (e) { }
+    }
 
-    const { data: sessionNotes } = await supabaseAdmin
-      .from('counseling_session_notes')
-      .select('id, session_date, created_at')
-      .eq('child_id', targetChildId)
-      .order('session_date', { ascending: false });
+    const activeOrCompletedApts = allAppointments.filter((a) => {
+      const st = String(a.status || '').toLowerCase();
+      return st === 'confirmed' || st === 'completed';
+    });
+    const totalCounselingSessions = sbSessionNotesCount + activeOrCompletedApts.length;
 
-    const allAppointments = appointmentsList || [];
-    const completedAppointments = allAppointments.filter(a => a.status === 'completed');
-    const totalCounselingSessions = (sessionNotes || []).length + completedAppointments.length;
+    const sessionHistory = allAppointments
+      .sort((a, b) => new Date(b.scheduled_at || b.created_at || 0).getTime() - new Date(a.scheduled_at || a.created_at || 0).getTime())
+      .slice(0, 10)
+      .map((apt) => ({
+        id: apt.id,
+        date: apt.preferred_date || (apt.scheduled_at ? String(apt.scheduled_at).split('T')[0] : 'Recent'),
+        title: apt.notes ? (apt.notes.length > 48 ? apt.notes.substring(0, 48) + '...' : apt.notes) : 'Wellbeing Counseling Check-in',
+        status: apt.status || 'Confirmed',
+      }));
 
-    // Formatted session history (safe view: date, session title, status - zero private chat exposure)
-    const sessionHistory = allAppointments.slice(0, 10).map(apt => ({
-      id: apt.id,
-      date: apt.scheduled_at ? apt.scheduled_at.split('T')[0] : 'Recent',
-      title: apt.notes ? (apt.notes.length > 40 ? apt.notes.substring(0, 40) + '...' : apt.notes) : 'Wellbeing Counseling Check-in',
-      status: apt.status || 'scheduled'
-    }));
-
-    // 6. Transparent progress calculation
+    // 5. Accurate progress calculation
     let trend = 'Building History';
     let progressSummary = 'Continue completing wellness check-ins to build your progress history.';
-    const hasEnoughData = currentMoods.length >= 2 || allAssessments.length >= 1 || completedActivitiesCount >= 1;
+    const hasEnoughData = currentMoods.length >= 1 || allAssessments.length >= 1 || completedActivitiesCount >= 1 || totalCounselingSessions >= 1;
 
     if (avgCurrentStress !== null && avgPrevStress !== null) {
       if (avgCurrentStress < avgPrevStress - 5) {
@@ -5670,10 +7460,10 @@ app.get('/api/progress/recovery', authenticateUser, authorizeRole('child', 'pare
         progressSummary = 'Stress indicators have steadily decreased compared to the previous period. Your mindful habits and activities are having a positive impact.';
       } else if (avgCurrentStress > avgPrevStress + 5) {
         trend = 'Needs Attention';
-        progressSummary = 'Recent stress levels indicate mild elevation compared to earlier. Exploring relaxing breathing sessions or speaking with a counselor is recommended.';
+        progressSummary = 'Recent stress levels indicate elevation compared to earlier. Exploring calming exercises or talking with your counselor is recommended.';
       } else {
         trend = 'Stable';
-        progressSummary = 'Your emotional rhythm and stress levels have remained balanced and consistent across periods.';
+        progressSummary = 'Your emotional rhythm and stress levels have remained steady across recent check-ins.';
       }
     } else if (avgCurrentMood !== null && avgPrevMood !== null) {
       if (avgCurrentMood >= avgPrevMood + 0.3) {
@@ -5681,46 +7471,60 @@ app.get('/api/progress/recovery', authenticateUser, authorizeRole('child', 'pare
         progressSummary = 'Mood scores show an upward positive trend over recent days. Great consistency with your daily check-ins!';
       } else if (avgCurrentMood <= avgPrevMood - 0.3) {
         trend = 'Needs Attention';
-        progressSummary = 'Recent days reflect slight dips in mood. Remember to take mindful breaks and reach out whenever you want to talk.';
+        progressSummary = 'Recent days reflect dips in mood. Take mindful breaks and reach out whenever you want to talk.';
       } else {
         trend = 'Stable';
-        progressSummary = 'Your mood reports have stayed steady and balanced throughout the week.';
+        progressSummary = 'Your mood reports have stayed steady throughout the week.';
       }
     } else if (hasEnoughData) {
       trend = 'Active Participation';
-      progressSummary = `You have completed ${completedActivitiesCount} wellness activities and logged active check-ins. Keep building your wellness routine!`;
+      progressSummary = `Great work, ${childNameResolved}! You have ${completedActivitiesCount} completed wellness activity/check-in(s) and ${totalCounselingSessions} counseling session(s).`;
     }
 
-    // Prepare chart-ready data points
-    // Mood chart items
     const daysMap = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const moodChartData = currentMoods.slice(-7).map(m => {
-      const d = new Date(m.created_at);
+    let moodChartData = currentMoods.slice(-7).map((m) => {
+      const d = new Date(m.created_at || Date.now());
       return {
         label: daysMap[d.getDay()] || 'Day',
-        value: m.mood_score || 3,
-        topLabel: m.mood === 'Happy' ? '😊' : m.mood === 'Calm' ? '😌' : m.mood === 'Anxious' ? '😰' : '😐'
+        value: Number(m.mood_score) || 3,
+        topLabel: String(m.mood || '').toLowerCase().includes('happy') ? '😊'
+          : String(m.mood || '').toLowerCase().includes('calm') ? '😌'
+          : String(m.mood || '').toLowerCase().includes('anxious') || String(m.mood || '').toLowerCase().includes('frustrat') ? '😰'
+          : '😐'
       };
     });
+    if (moodChartData.length === 0 && allAssessments.length > 0) {
+      moodChartData = allAssessments.slice(-7).map((a) => {
+        const d = new Date(a.created_at || Date.now());
+        const val = deriveMoodValueFromAssessment(a);
+        return {
+          label: daysMap[d.getDay()] || 'Day',
+          value: val,
+          topLabel: val >= 4 ? '😊' : val === 3 ? '😐' : '😰',
+        };
+      });
+    }
 
-    // Stress chart items
-    const stressChartData = currentAssessments.slice(-5).map((a, idx) => {
-      const d = new Date(a.created_at);
-      return {
-        label: `T${idx + 1}`,
-        value: Math.round((a.final_stress_score || 40) / 20), // 1-5 scale for BarChart
-        topLabel: `${a.final_stress_score || 40}%`
-      };
-    });
+    const derivedMoodAvg = avgCurrentMood !== null
+      ? avgCurrentMood
+      : (moodChartData.length > 0
+          ? Number((moodChartData.reduce((sum, item) => sum + (Number(item.value) || 3), 0) / moodChartData.length).toFixed(1))
+          : null);
+
+    const stressChartData = allAssessments.slice(-5).map((a, idx) => ({
+      label: `T${idx + 1}`,
+      value: Math.max(1, Math.min(5, Math.round((Number(a.final_stress_score) || 40) / 20))),
+      topLabel: `${Math.round(Number(a.final_stress_score) || 40)}%`
+    }));
 
     return res.json({
       child_id: targetChildId,
-      child_name: childProfile?.name || 'Child',
+      child_name: childNameResolved,
       hasEnoughData,
       metrics: {
         currentStressScore: avgCurrentStress,
         previousStressScore: avgPrevStress,
-        currentMoodAvg: avgCurrentMood,
+        currentMoodAvg: derivedMoodAvg,
         previousMoodAvg: avgPrevMood,
         wellnessActivitiesCompleted: completedActivitiesCount,
         recentActivitiesCount,
@@ -5735,6 +7539,7 @@ app.get('/api/progress/recovery', authenticateUser, authorizeRole('child', 'pare
         mood: moodChartData,
         stress: stressChartData
       },
+      recentActivities: allActivities.slice(0, 8),
       sessionHistory
     });
 
@@ -5762,11 +7567,14 @@ app.get('/api/progress/admin', authenticateUser, authorizeRole('admin'), async (
 // ==========================================
 
 // GET /api/payments/config — Public configuration (test mode, key id, feature flag)
+const isLiveRazorpayConfigured = () => Boolean(process.env.RAZORPAY_KEY_ID && !String(process.env.RAZORPAY_KEY_ID).includes('mock'));
+
 app.get('/api/payments/config', (req, res) => {
   return res.json({
     paymentsEnabled: PAYMENTS_ENABLED,
     keyId: RAZORPAY_KEY_ID,
-    testMode: true,
+    testMode: !isLiveRazorpayConfigured(),
+    isMockOrder: !isLiveRazorpayConfigured(),
     currency: 'INR'
   });
 });
@@ -5781,7 +7589,7 @@ app.get('/api/payments/plans', (req, res) => {
 // POST /api/payments/create-order — Server-side pricing order generation
 app.post('/api/payments/create-order', authenticateUser, async (req, res) => {
   try {
-    const userRole = req.user?.app_metadata?.role || req.user?.user_metadata?.role;
+    const userRole = String(req.userRole || req.user?.app_metadata?.role || req.user?.user_metadata?.role || '').toLowerCase();
     // Strict requirement: children must NEVER see prices or payment screens
     if (userRole === 'child') {
       return res.status(403).json({ error: 'Child accounts cannot create payment orders.' });
@@ -5809,8 +7617,23 @@ app.post('/api/payments/create-order', authenticateUser, async (req, res) => {
     // Generate secure order ID and receipt
     const receipt = `rcpt_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const orderId = `order_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const nowIso = new Date().toISOString();
 
-    // Persist payment order in Supabase
+    const pStore = getLocalPaymentsStore();
+    pStore.history.unshift({
+      id: orderId,
+      user_id: String(req.user.id),
+      plan_id: plan.id,
+      amount_paise: plan.amount_paise,
+      currency: 'INR',
+      razorpay_order_id: orderId,
+      status: 'created',
+      receipt,
+      created_at: nowIso,
+    });
+    saveLocalPaymentsStore(pStore);
+
+    // Persist payment order in Supabase (best-effort)
     try {
       await supabaseAdmin.from('payments').insert({
         user_id: req.user.id,
@@ -5840,6 +7663,7 @@ app.post('/api/payments/create-order', authenticateUser, async (req, res) => {
       planId: plan.id,
       planName: plan.name,
       keyId: RAZORPAY_KEY_ID,
+      isMockOrder: !isLiveRazorpayConfigured(),
       receipt
     });
   } catch (err) {
@@ -5851,7 +7675,7 @@ app.post('/api/payments/create-order', authenticateUser, async (req, res) => {
 // POST /api/payments/verify — HMAC-SHA256 signature verification & activation
 app.post('/api/payments/verify', authenticateUser, async (req, res) => {
   try {
-    const userRole = req.user?.app_metadata?.role || req.user?.user_metadata?.role;
+    const userRole = String(req.userRole || req.user?.app_metadata?.role || req.user?.user_metadata?.role || '').toLowerCase();
     if (userRole === 'child') {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -5877,10 +7701,44 @@ app.post('/api/payments/verify', authenticateUser, async (req, res) => {
     }
 
     const targetPlanId = planId || 'plan_premium';
+    const planDetails = getPlanDetails(targetPlanId) || { id: targetPlanId, name: 'Family Premium Plan', amount_paise: 49900 };
     const periodStart = new Date().toISOString();
     const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-    // Activate subscription in Supabase
+    // Save into local payments store for reliable fallback across local/Render sessions
+    const pStore = getLocalPaymentsStore();
+    const subRecord = {
+      user_id: String(req.user.id),
+      plan_id: targetPlanId,
+      name: planDetails.name,
+      status: 'active',
+      razorpay_order_id,
+      razorpay_payment_id,
+      current_period_start: periodStart,
+      current_period_end: periodEnd,
+      updated_at: periodStart,
+    };
+    pStore.subscriptions[String(req.user.id)] = subRecord;
+    const histIdx = pStore.history.findIndex((h) => String(h.razorpay_order_id || h.id) === String(razorpay_order_id));
+    if (histIdx >= 0) {
+      pStore.history[histIdx] = { ...pStore.history[histIdx], status: 'captured', razorpay_payment_id };
+    } else {
+      pStore.history.unshift({
+        id: razorpay_order_id,
+        user_id: String(req.user.id),
+        plan_id: targetPlanId,
+        amount_paise: planDetails.amount_paise || 49900,
+        currency: 'INR',
+        razorpay_order_id,
+        razorpay_payment_id,
+        status: 'captured',
+        receipt: `rcpt_${Date.now()}`,
+        created_at: periodStart,
+      });
+    }
+    saveLocalPaymentsStore(pStore);
+
+    // Activate subscription in Supabase (best-effort)
     try {
       await supabaseAdmin.from('subscriptions').upsert({
         user_id: req.user.id,
@@ -5890,7 +7748,7 @@ app.post('/api/payments/verify', authenticateUser, async (req, res) => {
         razorpay_payment_id,
         current_period_start: periodStart,
         current_period_end: periodEnd,
-        updated_at: new Date().toISOString()
+        updated_at: periodStart
       }, { onConflict: 'user_id' });
 
       await supabaseAdmin
@@ -5913,11 +7771,7 @@ app.post('/api/payments/verify', authenticateUser, async (req, res) => {
     return res.json({
       success: true,
       message: 'Subscription successfully activated',
-      subscription: {
-        plan_id: targetPlanId,
-        status: 'active',
-        current_period_end: periodEnd
-      }
+      subscription: subRecord
     });
   } catch (err) {
     console.error('Verify payment error:', err);
@@ -5949,11 +7803,25 @@ app.post('/api/payments/webhook', async (req, res) => {
 // GET /api/payments/subscription — Fetch current user subscription
 app.get('/api/payments/subscription', authenticateUser, async (req, res) => {
   try {
-    const { data: sub } = await supabaseAdmin
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', req.user.id)
-      .maybeSingle();
+    let sub = null;
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(req.user.id))) {
+      try {
+        const { data } = await supabaseAdmin
+          .from('subscriptions')
+          .select('*')
+          .eq('user_id', req.user.id)
+          .maybeSingle();
+        if (data) sub = data;
+      } catch (e) { }
+    }
+
+    const pStore = getLocalPaymentsStore();
+    const localSub = pStore.subscriptions[String(req.user.id)] || null;
+    if (!sub && localSub) {
+      sub = localSub;
+    } else if (sub && localSub && new Date(localSub.updated_at || 0) > new Date(sub.updated_at || 0)) {
+      sub = localSub;
+    }
 
     return res.json({
       subscription: sub || {
@@ -5970,15 +7838,35 @@ app.get('/api/payments/subscription', authenticateUser, async (req, res) => {
 // GET /api/payments/history — Fetch payment transaction history
 app.get('/api/payments/history', authenticateUser, async (req, res) => {
   try {
-    const { data: payments } = await supabaseAdmin
-      .from('payments')
-      .select('id, plan_id, amount_paise, currency, status, receipt, created_at')
-      .eq('user_id', req.user.id)
-      .order('created_at', { ascending: false });
+    let sbPayments = [];
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && /^[0-9a-f-]{36}$/i.test(String(req.user.id))) {
+      try {
+        const { data } = await supabaseAdmin
+          .from('payments')
+          .select('id, plan_id, amount_paise, currency, status, receipt, razorpay_order_id, created_at')
+          .eq('user_id', req.user.id)
+          .order('created_at', { ascending: false });
+        if (Array.isArray(data)) sbPayments = data;
+      } catch (e) { }
+    }
 
-    return res.json({
-      history: payments || []
+    const pStore = getLocalPaymentsStore();
+    const localPayments = pStore.history.filter((h) => String(h.user_id) === String(req.user.id));
+
+    const map = new Map();
+    [...sbPayments, ...localPayments].forEach((p) => {
+      const k = String(p.razorpay_order_id || p.receipt || p.id);
+      const existing = map.get(k);
+      if (!existing || p.status === 'captured') {
+        map.set(k, p);
+      }
     });
+
+    const history = Array.from(map.values()).sort(
+      (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+    );
+
+    return res.json({ history });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to load payment history' });
   }
@@ -5987,20 +7875,34 @@ app.get('/api/payments/history', authenticateUser, async (req, res) => {
 // POST /api/payments/cancel — Cancel active subscription
 app.post('/api/payments/cancel', authenticateUser, async (req, res) => {
   try {
-    await supabaseAdmin
-      .from('subscriptions')
-      .update({
+    const nowIso = new Date().toISOString();
+    const pStore = getLocalPaymentsStore();
+    if (pStore.subscriptions[String(req.user.id)]) {
+      pStore.subscriptions[String(req.user.id)] = {
+        ...pStore.subscriptions[String(req.user.id)],
         status: 'cancelled',
-        cancelled_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', req.user.id);
+        cancelled_at: nowIso,
+        updated_at: nowIso,
+      };
+      saveLocalPaymentsStore(pStore);
+    }
 
-    await supabaseAdmin.from('payment_audit_logs').insert({
-      event_type: 'subscription.cancelled',
-      user_id: req.user.id,
-      ip_address: req.ip
-    });
+    try {
+      await supabaseAdmin
+        .from('subscriptions')
+        .update({
+          status: 'cancelled',
+          cancelled_at: nowIso,
+          updated_at: nowIso
+        })
+        .eq('user_id', req.user.id);
+
+      await supabaseAdmin.from('payment_audit_logs').insert({
+        event_type: 'subscription.cancelled',
+        user_id: req.user.id,
+        ip_address: req.ip
+      });
+    } catch (dbErr) { }
 
     return res.json({ success: true, message: 'Subscription cancelled successfully' });
   } catch (err) {
